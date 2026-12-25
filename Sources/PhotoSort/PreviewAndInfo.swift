@@ -1,0 +1,694 @@
+import SwiftUI
+import AppKit
+import AVFoundation
+import AVKit
+
+struct PreviewView: View {
+    @EnvironmentObject var lib: Library
+    @LocalState var image: NSImage? = nil
+    @LocalState var shownURL: URL? = nil
+    @LocalState var fullImage: NSImage? = nil
+    @LocalState var loadingFull = false
+
+    private func rotated(_ img: NSImage, item: PhotoItem?) -> NSImage {
+        guard let item, !item.isVideo, item.ann.rotation != 0 else { return img }
+        return ImageLoader.rotatedImage(img, degrees: item.ann.rotation)
+    }
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.08)
+            if let item = lib.focusedItem, item.isVideo {
+                VideoPreviewContainer(item: item)
+                    .padding(.horizontal, 24).padding(.top, 36).padding(.bottom, 108)
+            } else if let base = fullImage ?? image {
+                let display = rotated(base, item: lib.focusedItem)
+                ZoomableImageView(
+                    image: display,
+                    itemID: lib.focusID,
+                    rotation: lib.focusedItem?.ann.rotation ?? 0,
+                    targetZoom: lib.zoomScale,
+                    zoomCommandVersion: lib.zoomCommandVersion,
+                    onMagnificationChanged: { mag in
+                        lib.syncZoomFromScrollView(mag)
+                    },
+                    onSwipe: { delta in
+                        lib.moveFocus(by: delta)
+                    }
+                )
+                .overlay(alignment: .topLeading) {
+                    if loadingFull && fullImage == nil {
+                        ProgressView().controlSize(.small).tint(.white).padding(16)
+                    }
+                }
+            } else {
+                ProgressView().controlSize(.large).tint(.white)
+            }
+
+            if let item = lib.focusedItem {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button { lib.setTab(.grid) } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.75))
+                        }.buttonStyle(.plain).help("Закрити перегляд (Esc)")
+                    }.padding(14)
+                    Spacer()
+                    PreviewHUD(item: item, index: (lib.focusedIndex ?? 0) + 1, total: lib.visible.count).padding(.bottom, 14)
+                }
+            }
+        }
+        .contextMenu {
+            if let item = lib.focusedItem {
+                PhotoContextMenu(item: item)
+            }
+        }
+        .task(id: lib.focusID) {
+            guard let item = lib.focusedItem else { return }
+            fullImage = nil; loadingFull = false
+            lib.syncZoomFromScrollView(1.0)
+            if item.isVideo { image = nil; shownURL = item.url; return }
+            let url = item.url
+            if shownURL != url { image = nil }
+            if let c = PreviewCache.shared.cached(url) { image = c; shownURL = url }
+            else {
+                if let t = ThumbnailCache.shared.cached(url) { image = t; shownURL = url }
+                let l = await PreviewCache.shared.image(for: url)
+                if !Task.isCancelled, lib.focusID == url { image = l; shownURL = url }
+            }
+            if lib.zoomed { await loadFull(url) }
+        }
+        .onChange(of: lib.zoomed) { z in
+            guard z, fullImage == nil, !loadingFull, let item = lib.focusedItem, !item.isVideo else { return }
+            Task { await loadFull(item.url) }
+        }
+    }
+
+    private func loadFull(_ url: URL) async {
+        loadingFull = true
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let cg = await Task.detached(priority: .userInitiated) { ImageLoader.fullImage(url: url) }.value
+        guard lib.focusID == url else { return }
+        loadingFull = false
+        if let cg { fullImage = ImageLoader.nsImage(cg, scale: scale) }
+    }
+}
+
+// MARK: - Нативний плавний зум у точку курсора + перегортання тачпадом
+
+private final class CenteringClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        guard let doc = documentView else { return rect }
+        if rect.size.width > doc.frame.size.width {
+            rect.origin.x = (doc.frame.size.width - rect.size.width) * 0.5
+        }
+        if rect.size.height > doc.frame.size.height {
+            rect.origin.y = (doc.frame.size.height - rect.size.height) * 0.5
+        }
+        return rect
+    }
+}
+
+private final class ZoomImageCanvasView: NSView {
+    var image: NSImage? {
+        didSet { needsDisplay = true }
+    }
+    override var isOpaque: Bool { false }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image else { return }
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
+    }
+}
+
+private final class SmoothZoomScrollView: NSScrollView {
+    var onMagnificationChanged: ((Double) -> Void)?
+    var onSwipe: ((Int) -> Void)?
+
+    private var lastPanPoint: NSPoint? = nil
+    private var lastLayoutSize: NSSize = .zero
+    private var lastAspect: CGFloat = 0
+    private let canvas = ZoomImageCanvasView(frame: .zero)
+
+    private var swipeAccumX: CGFloat = 0
+    private var swipeTriggeredForGesture = false
+    private var lastDiscreteSwipeTime: TimeInterval = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let clip = CenteringClipView()
+        clip.drawsBackground = false
+        contentView = clip
+        documentView = canvas
+        drawsBackground = false
+        hasHorizontalScroller = false
+        hasVerticalScroller = false
+        autohidesScrollers = true
+        allowsMagnification = true
+        minMagnification = 1.0
+        maxMagnification = 8.0
+        magnification = 1.0
+        scrollerStyle = .overlay
+
+        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnify), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnify), name: NSScrollView.didEndLiveMagnifyNotification, object: self)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override func magnify(with event: NSEvent) {
+        super.magnify(with: event)
+        handleLiveMagnify()
+    }
+
+    func setImage(_ img: NSImage, resetZoom: Bool) {
+        canvas.image = img
+        let s = img.size
+        let aspect = (s.width > 0 && s.height > 0) ? (s.width / s.height) : 1.0
+        if resetZoom {
+            magnification = 1.0
+            lastAspect = aspect
+            updateCanvasFitFrame(aspect: aspect, forceCenter: true)
+        } else if abs(aspect - lastAspect) > 0.005 || canvas.frame.size.width < 10 {
+            lastAspect = aspect
+            updateCanvasFitFrame(aspect: aspect, forceCenter: magnification <= 1.01)
+        }
+    }
+
+    func applyCommandZoom(_ target: Double) {
+        let clamped = CGFloat(max(1.0, min(8.0, target)))
+        let centerInDoc = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            self.animator().setMagnification(clamped, centeredAt: centerInDoc)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.size != lastLayoutSize && bounds.size.width > 10 && bounds.size.height > 10 {
+            lastLayoutSize = bounds.size
+            if lastAspect > 0 {
+                updateCanvasFitFrame(aspect: lastAspect, forceCenter: magnification <= 1.01)
+            }
+        }
+    }
+
+    private func updateCanvasFitFrame(aspect: CGFloat, forceCenter: Bool) {
+        let availW = max(100, bounds.width - 48)
+        let availH = max(100, bounds.height - 132)
+        let fitW: CGFloat
+        let fitH: CGFloat
+        if availW / availH > aspect {
+            fitH = availH
+            fitW = availH * aspect
+        } else {
+            fitW = availW
+            fitH = availW / aspect
+        }
+        canvas.frame = NSRect(origin: .zero, size: NSSize(width: fitW.rounded(), height: fitH.rounded()))
+        if forceCenter {
+            let origin = NSPoint(x: (canvas.frame.width - contentView.bounds.width) * 0.5, y: (canvas.frame.height - contentView.bounds.height) * 0.5)
+            contentView.setBoundsOrigin(origin)
+            reflectScrolledClipView(contentView)
+        }
+    }
+
+    @objc private func handleLiveMagnify() {
+        let m = Double(magnification)
+        DispatchQueue.main.async { [weak self] in
+            self?.onMagnificationChanged?(m)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if magnification > 1.02 {
+            super.scrollWheel(with: event)
+            return
+        }
+        // Перегортання фото свайпом двома пальцями вліво / вправо на тачпаді
+        if event.phase == .began {
+            swipeAccumX = 0
+            swipeTriggeredForGesture = false
+        }
+        if event.momentumPhase != [] {
+            return
+        }
+        if event.phase == .ended || event.phase == .cancelled {
+            swipeAccumX = 0
+            swipeTriggeredForGesture = false
+            return
+        }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        if abs(dx) > abs(dy) && abs(dx) > 0.5 {
+            if event.phase == [] {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastDiscreteSwipeTime > 0.25 {
+                    lastDiscreteSwipeTime = now
+                    let step = dx < 0 ? 1 : -1
+                    DispatchQueue.main.async { [weak self] in self?.onSwipe?(step) }
+                }
+                return
+            }
+            if !swipeTriggeredForGesture {
+                swipeAccumX += dx
+                if abs(swipeAccumX) >= 42 {
+                    swipeTriggeredForGesture = true
+                    let step = swipeAccumX < 0 ? 1 : -1
+                    swipeAccumX = 0
+                    DispatchQueue.main.async { [weak self] in self?.onSwipe?(step) }
+                }
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            let ptInDoc = canvas.convert(event.locationInWindow, from: nil)
+            let nextMag: CGFloat = magnification > 1.05 ? 1.0 : 2.5
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.2
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                self.animator().setMagnification(nextMag, centeredAt: ptInDoc)
+            } completionHandler: { [weak self] in
+                guard let self else { return }
+                let m = Double(self.magnification)
+                DispatchQueue.main.async { self.onMagnificationChanged?(m) }
+            }
+            return
+        }
+        if magnification > 1.01 {
+            lastPanPoint = event.locationInWindow
+            NSCursor.closedHand.push()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard magnification > 1.01, let prev = lastPanPoint else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let cur = event.locationInWindow
+        let dx = (cur.x - prev.x) / magnification
+        let dy = (cur.y - prev.y) / magnification
+        lastPanPoint = cur
+        var origin = contentView.bounds.origin
+        origin.x -= dx
+        origin.y -= dy
+        let constrained = contentView.constrainBoundsRect(NSRect(origin: origin, size: contentView.bounds.size))
+        contentView.scroll(to: constrained.origin)
+        reflectScrolledClipView(contentView)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if lastPanPoint != nil {
+            lastPanPoint = nil
+            NSCursor.pop()
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+}
+
+struct ZoomableImageView: NSViewRepresentable {
+    let image: NSImage
+    let itemID: URL?
+    let rotation: Int
+    let targetZoom: Double
+    let zoomCommandVersion: Int
+    let onMagnificationChanged: (Double) -> Void
+    let onSwipe: (Int) -> Void
+
+    final class Coordinator {
+        var lastItemID: URL? = nil
+        var lastRotation: Int = 0
+        var lastCommandVersion: Int = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let sv = SmoothZoomScrollView(frame: .zero)
+        sv.onMagnificationChanged = onMagnificationChanged
+        sv.onSwipe = onSwipe
+        context.coordinator.lastItemID = itemID
+        context.coordinator.lastRotation = rotation
+        context.coordinator.lastCommandVersion = zoomCommandVersion
+        sv.setImage(image, resetZoom: true)
+        return sv
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        guard let sv = nsView as? SmoothZoomScrollView else { return }
+        sv.onMagnificationChanged = onMagnificationChanged
+        sv.onSwipe = onSwipe
+        let itemChanged = context.coordinator.lastItemID != itemID
+        let rotChanged = context.coordinator.lastRotation != rotation
+        if itemChanged || rotChanged {
+            context.coordinator.lastItemID = itemID
+            context.coordinator.lastRotation = rotation
+            sv.setImage(image, resetZoom: itemChanged)
+        } else {
+            sv.setImage(image, resetZoom: false)
+        }
+        if context.coordinator.lastCommandVersion != zoomCommandVersion {
+            context.coordinator.lastCommandVersion = zoomCommandVersion
+            sv.applyCommandZoom(targetZoom)
+        }
+    }
+}
+
+// MARK: - Вбудований відеоплеєр для різних форматів
+
+struct VideoPreviewContainer: View {
+    @EnvironmentObject var lib: Library
+    @ObservedObject var item: PhotoItem
+    @LocalState var playable: Bool? = nil
+    @LocalState var poster: NSImage? = nil
+
+    var body: some View {
+        ZStack {
+            if playable == true {
+                NativeVideoPlayerView(url: item.url)
+                    .id(item.url)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else if playable == false {
+                VStack(spacing: 14) {
+                    if let poster {
+                        Image(nsImage: poster).resizable().aspectRatio(contentMode: .fit)
+                            .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Image(systemName: "film.stack").font(.system(size: 56)).foregroundStyle(.white.opacity(0.6))
+                    }
+                    Text("Формат \(item.ext) потребує зовнішнього плеєра").font(.headline).foregroundStyle(.white)
+                    Text("macOS не відтворює цей кодек/контейнер напряму, але ви можете відкрити його в плеєрі за 1 клік:")
+                        .font(.callout).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    HStack(spacing: 10) {
+                        Button { lib.openExternally([item]) } label: { Label("Відкрити за замовчуванням", systemImage: "play.circle.fill") }
+                            .buttonStyle(.borderedProminent)
+                        ForEach(EditorFinder.installedVideoPlayers()) { player in
+                            Button(player.name) { EditorFinder.open([item.url], in: player) }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .padding(24)
+            } else {
+                ProgressView("Завантаження відео…").controlSize(.large).tint(.white)
+            }
+        }
+        .task(id: item.url) {
+            playable = nil
+            poster = ThumbnailCache.shared.cached(item.url)
+            let url = item.url
+            let canPlay = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let asset = AVURLAsset(url: url)
+                let ok = (try? await asset.load(.isPlayable)) ?? false
+                if !ok { return false }
+                let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+                return !tracks.isEmpty || ok
+            }.value
+            if !Task.isCancelled, item.url == url {
+                playable = canPlay
+                if !canPlay, poster == nil {
+                    poster = await ThumbnailCache.shared.thumbnail(for: url)
+                }
+            }
+        }
+    }
+}
+
+struct NativeVideoPlayerView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.showsFrameSteppingButtons = true
+        view.allowsPictureInPicturePlayback = true
+        view.videoGravity = .resizeAspect
+        let player = AVPlayer(url: url)
+        view.player = player
+        player.play()
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if let current = (view.player?.currentItem?.asset as? AVURLAsset)?.url, current == url { return }
+        view.player?.pause()
+        let player = AVPlayer(url: url)
+        view.player = player
+        player.play()
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player?.replaceCurrentItem(with: nil)
+        view.player = nil
+    }
+}
+
+struct PreviewHUD: View {
+    @EnvironmentObject var lib: Library
+    @ObservedObject var item: PhotoItem
+    let index: Int; let total: Int
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Button { lib.toggleTag(for: [item]) } label: {
+                    Image(systemName: item.ann.tagged ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 18))
+                        .foregroundStyle(item.ann.tagged ? lib.theme.accent : Color.white.opacity(0.75))
+                }.buttonStyle(.plain)
+                StarsEditor(rating: item.ann.rating) { lib.setRating($0, for: [item]) }
+                LabelPickerRow(current: item.ann.label) { lib.setLabel($0, for: [item]) }
+                Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text("\(index) / \(total)").foregroundStyle(.white.opacity(0.6))
+
+                if !item.isVideo {
+                    Divider().frame(height: 16)
+                    HStack(spacing: 6) {
+                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.buttonStyle(.plain).help("Повернути ліворуч 90° ([)")
+                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.buttonStyle(.plain).help("Повернути праворуч 90° (])")
+                        Button { lib.autoOrient(targets: [item]) } label: { Image(systemName: "wand.and.stars") }.buttonStyle(.plain).help("Автоповорот (аналіз, ⌥R)")
+                    }
+                    Divider().frame(height: 16)
+                    HStack(spacing: 6) {
+                        Button { lib.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(.plain).help("Зменшити (-)")
+                        Button {
+                            lib.toggleZoom()
+                        } label: {
+                            Text(lib.zoomed ? "\(Int((lib.zoomScale * 100).rounded()))%" : "Вмістити")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(lib.zoomed ? lib.theme.accent : Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                        }.buttonStyle(.plain).help("250% / Вмістити (Z)")
+                        Button { lib.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(.plain).help("Збільшити (=)")
+                    }
+                }
+                Divider().frame(height: 16)
+                HStack(spacing: 8) {
+                    Button { lib.copyToClipboard([item]) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).help("Копіювати у буфер (⌘C)")
+                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: false) } label: { Image(systemName: "folder.badge.plus") }.buttonStyle(.plain).help("Копіювати в папку…")
+                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: true) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("Перемістити в папку…")
+                    if !item.isVideo {
+                        Button { lib.selection = [item.id]; lib.showExport = true } label: { Image(systemName: "square.and.arrow.down") }.buttonStyle(.plain).help("Експортувати фото… (⇧⌘E)")
+                    }
+                    Button { SocialTarget.system.smartShare(items: [item], mode: .photoJPEG, lib: lib) } label: { Image(systemName: "square.and.arrow.up") }.buttonStyle(.plain).help("Поділитися / AirDrop…")
+                    Button { lib.trashTargets([item]) } label: { Image(systemName: "trash") }.buttonStyle(.plain).help("У Кошик (⌘⌫)")
+                }
+            }
+            if let meta = item.meta {
+                let line: String = item.isVideo
+                    ? [meta.durationText, meta.dimensions, meta.frameRate.map { String(format: "%.2f fps", $0) }, meta.videoCodec].compactMap { $0 }.joined(separator: "   |   ")
+                    : [meta.camera, meta.lens, meta.exposureLine.isEmpty ? nil : meta.exposureLine].compactMap { $0 }.joined(separator: "   |   ")
+                if !line.isEmpty { Text(line).font(.callout).foregroundStyle(.white.opacity(0.75)) }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.ultraThinMaterial.opacity(0.92), in: RoundedRectangle(cornerRadius: 12))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+struct InfoPanel: View {
+    @EnvironmentObject var lib: Library
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if lib.selection.count > 1 && !lib.showPreview { MultiSelectionInfo(count: lib.selection.count) }
+                else if let item = lib.focusedItem { ItemInfo(item: item) }
+                else { Text("Немає вибраного файлу").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 40) }
+            }.padding(14)
+        }.background(lib.theme.sidebarBackground)
+    }
+}
+
+struct RatingFilterBar: View {
+    @EnvironmentObject var lib: Library
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("ПОКАЗАТИ ЗА РЕЙТИНГОМ").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if lib.ratingOnlyActive {
+                    Button("Усі") { lib.resetFilters() }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(lib.theme.accent)
+                }
+            }
+            HStack(spacing: 4) {
+                Button { lib.showOnlyRating(nil) } label: {
+                    Text("★+")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(
+                            (lib.minRating == 1 && lib.exactRating == nil && lib.sortKey == .rating)
+                            ? Color.orange : Color.secondary.opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                        .foregroundStyle(
+                            (lib.minRating == 1 && lib.exactRating == nil && lib.sortKey == .rating)
+                            ? Color.white : Color.primary
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Показати тільки файли з будь-яким рейтингом (від 1★ до 5★)")
+
+                ForEach(1...5, id: \.self) { r in
+                    let active = lib.exactRating == r
+                    Button { lib.showOnlyRating(r) } label: {
+                        Text("\(r)★")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(active ? Color.orange : Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(active ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Показати тільки файли з рейтингом \(r)★ (не змінює оцінку фото)")
+                }
+            }
+        }
+    }
+}
+
+struct MultiSelectionInfo: View {
+    @EnvironmentObject var lib: Library; let count: Int
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Вибрано файлів: \(count)").font(.headline)
+            Text("Оцінити вибрані").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            StarsEditor(rating: 0) { lib.setRating($0) }
+            LabelPickerRow(current: .none) { lib.setLabel($0) }
+            Divider()
+            RatingFilterBar()
+            Divider()
+            HStack(spacing: 6) {
+                Button { lib.rotate(by: -90) } label: { Label("−90°", systemImage: "rotate.left") }
+                Button { lib.rotate(by: 90) } label: { Label("+90°", systemImage: "rotate.right") }
+                Button { lib.autoOrient() } label: { Label("Авто", systemImage: "wand.and.stars") }
+            }.controlSize(.small)
+            Divider()
+            Button("Позначити / зняти (T)") { lib.toggleTag() }
+            Button("Копіювати в папку…") { lib.transfer(taggedOnly: false, move: false) }
+            Button("Перемістити в папку…") { lib.transfer(taggedOnly: false, move: true) }
+            Button("Експортувати фото…") { lib.showExport = true }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("НАДІСЛАТИ (\(count))").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                SocialShareRow(items: lib.targetItems, iconSize: 24)
+            }
+            Menu("Відкрити в редакторі") {
+                ForEach(EditorFinder.installed()) { ed in Button(ed.name) { EditorFinder.open(lib.targetItems.map(\.url), in: ed) } }
+                Divider(); Button("Вибрати програму…") { EditorFinder.chooseAndOpen(lib.targetItems.map(\.url)) }
+            }
+        }
+    }
+}
+
+struct ItemInfo: View {
+    @EnvironmentObject var lib: Library; @ObservedObject var item: PhotoItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(item.name).font(.headline).textSelection(.enabled)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Позначено", isOn: Binding(get: { item.ann.tagged }, set: { _ in lib.toggleTag(for: [item]) }))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Оцінити фото").font(.caption2).foregroundStyle(.secondary)
+                        StarsEditor(rating: item.ann.rating) { lib.setRating($0, for: [item]) }
+                    }
+                    HStack { LabelPickerRow(current: item.ann.label) { lib.setLabel($0, for: [item]) }; if item.ann.label != .none { Text(item.ann.label.title).font(.caption).foregroundStyle(.secondary) } }
+                    Divider()
+                    RatingFilterBar()
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+            }
+            if !item.isVideo {
+                section("Поворот") {
+                    HStack(spacing: 6) {
+                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.help("Ліворуч 90° ([)")
+                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.help("Праворуч 90° (])")
+                        Button { lib.autoOrient(targets: [item]) } label: { Label("Автоповорот", systemImage: "wand.and.stars") }.help("Автоматично визначити орієнтацію (⌥R)")
+                        if item.ann.rotation != 0 {
+                            Button("0°") { lib.resetRotation(for: [item]) }.help("Скинути поворот")
+                        }
+                    }.controlSize(.small)
+                }
+            }
+            section("Швидке надсилання") {
+                SocialShareRow(items: [item], iconSize: 24)
+            }
+            section("Файл") {
+                row("Тип", item.ext + (item.isVideo ? " (Відео)" : (item.isRaw ? " (RAW)" : "")))
+                row("Розмір", Fmt.size(item.fileSize))
+                row("Розміри", item.meta?.dimensions)
+                if item.isVideo {
+                    row("Тривалість", item.meta?.durationText)
+                    row("Кадрів/с", item.meta?.frameRate.map { String(format: "%.2f fps", $0) })
+                    row("Кодек", item.meta?.videoCodec)
+                } else if item.ann.rotation != 0 {
+                    row("Поворот", "\(item.ann.rotation)°")
+                }
+                row("Змінено", Fmt.date.string(from: item.modDate))
+                row("Папка", item.url.deletingLastPathComponent().lastPathComponent)
+            }
+            if !item.isVideo, let m = item.meta {
+                section("Зйомка") {
+                    row("Дата", m.captureDate.map { Fmt.date.string(from: $0) }); row("Камера", m.camera); row("Об'єктив", m.lens)
+                    row("Витримка", m.shutterText); row("Діафрагма", m.fNumber.map { String(format: "f/%.1f", $0) })
+                    row("ISO", m.iso.map { "\($0)" }); row("Фокусна", m.focalLength.map { String(format: "%.0f мм", $0) })
+                }
+            }
+            section("Опис (IPTC)") {
+                row("Підпис", item.ann.caption.isEmpty ? nil : item.ann.caption)
+                row("Ключові слова", item.ann.keywords.isEmpty ? nil : item.ann.keywords.joined(separator: ", "))
+                Button("Редагувати…") { lib.metadataTargets = [item] }.padding(.top, 4)
+            }
+            HStack(spacing: 6) {
+                if !item.isVideo {
+                    Button("Експорт…") { lib.selection = [item.id]; lib.showExport = true }
+                }
+                Menu("Редактор") {
+                    ForEach(EditorFinder.installed()) { ed in Button(ed.name) { EditorFinder.open([item.url], in: ed) } }
+                    Divider(); Button("Вибрати програму…") { EditorFinder.chooseAndOpen([item.url]) }
+                }
+                Button("Finder") { lib.revealInFinder([item]) }
+            }.controlSize(.small)
+        }
+    }
+    @ViewBuilder private func section<Content: View>(_ t: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) { Text(t.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary); content() }
+    }
+    @ViewBuilder private func row(_ k: String, _ v: String?) -> some View {
+        if let v, !v.isEmpty { HStack(alignment: .firstTextBaseline, spacing: 8) { Text(k).foregroundStyle(.secondary).frame(width: 96, alignment: .leading); Text(v).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.font(.callout) }
+    }
+}

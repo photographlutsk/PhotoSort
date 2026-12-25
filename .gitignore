@@ -1,0 +1,15 @@
+# Приватні ключі та сертифікати підпису (ніколи не комітити PFX/KEY!)
+*.pfx
+*.key
+!PhotoSort-Windows/certs/PhotoSort-LocalCert.cer
+
+# Тимчасові папки Python / збірки
+.venv*/
+__pycache__/
+*.pyc
+build/
+dist/
+.build/
+
+# Системні файли macOS
+.DS_Store

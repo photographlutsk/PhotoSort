@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>uk</string>
+    <key>CFBundleExecutable</key>
+    <string>PhotoSort</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>ua.photosort.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>PhotoSort</string>
+    <key>CFBundleDisplayName</key>
+    <string>PhotoSort</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__BUILD__</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.photography</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>PhotoSort потрібен доступ, щоб показувати фото з цієї папки.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>PhotoSort потрібен доступ, щоб показувати фото з цієї папки.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>PhotoSort потрібен доступ, щоб показувати фото з цієї папки.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>PhotoSort потрібен доступ до карти пам'яті для імпорту фото.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>PhotoSort потрібен доступ до мережевого диска з фото.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 PhotoSort</string>
+</dict>
+</plist>

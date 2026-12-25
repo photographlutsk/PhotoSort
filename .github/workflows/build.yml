@@ -1,0 +1,22 @@
+name: Build macOS installer
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app, DMG and PKG
+        run: |
+          chmod +x build.sh
+          sed -i '' 's/^open "\$OUT"$//' build.sh
+          ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoSort-installers
+          path: |
+            build/*.dmg
+            build/*.pkg
