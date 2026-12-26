@@ -34,11 +34,11 @@ struct SidebarView: View {
 
     private var favorites: [(String, String, URL)] {
         let fm = FileManager.default
-        var list: [(String, String, URL)] = [("Домівка", "house.fill", fm.homeDirectoryForCurrentUser)]
-        if let u = fm.urls(for: .picturesDirectory, in: .userDomainMask).first { list.append(("Зображення", "photo.fill", u)) }
-        if let u = fm.urls(for: .desktopDirectory, in: .userDomainMask).first { list.append(("Робочий стіл", "menubar.rectangle", u)) }
-        if let u = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first { list.append(("Завантаження", "arrow.down.circle.fill", u)) }
-        if let u = fm.urls(for: .documentDirectory, in: .userDomainMask).first { list.append(("Документи", "doc.fill", u)) }
+        var list: [(String, String, URL)] = [(tr("Домівка", "Home"), "house.fill", fm.homeDirectoryForCurrentUser)]
+        if let u = fm.urls(for: .picturesDirectory, in: .userDomainMask).first { list.append((tr("Зображення", "Pictures"), "photo.fill", u)) }
+        if let u = fm.urls(for: .desktopDirectory, in: .userDomainMask).first { list.append((tr("Робочий стіл", "Desktop"), "menubar.rectangle", u)) }
+        if let u = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first { list.append((tr("Завантаження", "Downloads"), "arrow.down.circle.fill", u)) }
+        if let u = fm.urls(for: .documentDirectory, in: .userDomainMask).first { list.append((tr("Документи", "Documents"), "doc.fill", u)) }
         return list.filter { fm.fileExists(atPath: $0.2.path) }
     }
 
@@ -46,7 +46,7 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    sectionHeader("ДИСКИ ТА НОСІЇ")
+                    sectionHeader(tr("ДИСКИ ТА НОСІЇ", "DRIVES & VOLUMES"))
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(volumes, id: \.path) { vol in
                             let style = DriveStyle.detect(vol)
@@ -54,7 +54,7 @@ struct SidebarView: View {
                                            icon: style.icon, driveStyle: style, depth: 0)
                         }
                     }
-                    sectionHeader("ОБРАНЕ")
+                    sectionHeader(tr("ОБРАНЕ", "FAVORITES"))
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(favorites, id: \.2.path) { fav in
                             FolderNodeView(url: fav.2, displayName: fav.0, subtitle: nil, icon: fav.1, driveStyle: nil, depth: 0)
@@ -64,9 +64,9 @@ struct SidebarView: View {
             }
             Divider()
             HStack(spacing: 6) {
-                Button { lib.openFolderPanel() } label: { Label("Відкрити…", systemImage: "folder.badge.plus") }.buttonStyle(.plain).font(.callout)
+                Button { lib.openFolderPanel() } label: { Label(tr("Відкрити…", "Open…"), systemImage: "folder.badge.plus") }.buttonStyle(.plain).font(.callout)
                 Spacer()
-                Button { refreshVolumes(); lib.folderTreeVersion += 1 } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).help("Оновити диски")
+                Button { refreshVolumes(); lib.folderTreeVersion += 1 } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).help(tr("Оновити диски", "Refresh drives"))
             }.padding(.horizontal, 10).padding(.vertical, 7).background(lib.theme.accent.opacity(0.08))
         }
         .background(lib.theme.sidebarBackground)
@@ -99,29 +99,7 @@ struct SidebarView: View {
         let reg = Int64(v?.volumeAvailableCapacity ?? 0)
         let free: Int64? = imp > 0 ? imp : (reg > 0 ? reg : nil)
         guard let free else { return nil }
-        return "\(Fmt.size(free)) вільно з \(Fmt.size(Int64(total)))"
-    }
-}
-
-private struct SidebarSimpleRow: View {
-    @EnvironmentObject var lib: Library
-    let url: URL; let title: String; let icon: String
-    @LocalState var dropTargeted = false
-    private var isActive: Bool { lib.folderURL?.standardizedFileURL == url.standardizedFileURL }
-    private var tag: FolderTagColor { lib.folderColor(for: url) }
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).foregroundStyle(tag != .none ? tag.color : lib.theme.folderIconColor).frame(width: 16)
-            Text(title).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            if tag != .none { Circle().fill(tag.color).frame(width: 8, height: 8) }
-        }
-        .font(.callout).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 7).fill(dropTargeted ? lib.theme.accent.opacity(0.28) : (isActive ? lib.theme.accent.opacity(0.22) : (tag != .none ? tag.color.opacity(0.16) : .clear))))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(dropTargeted ? lib.theme.accent : .clear, lineWidth: 1.5))
-        .contentShape(Rectangle()).onTapGesture { lib.open(folder: url) }
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { SidebarDropHelper.handle(providers: $0, into: url, lib: lib) }
-        .contextMenu { FolderContextMenu(url: url) }
+        return tr("\(Fmt.size(free)) вільно з \(Fmt.size(Int64(total)))", "\(Fmt.size(free)) free of \(Fmt.size(Int64(total)))")
     }
 }
 
@@ -205,38 +183,37 @@ private struct FolderNodeView: View {
 private struct FolderContextMenu: View {
     @EnvironmentObject var lib: Library; let url: URL
     var body: some View {
-        Button("Відкрити папку") { lib.open(folder: url) }
-        Button("Нова папка тут…") { lib.promptNewFolder(inside: url) }
-        Menu("Колір папки") {
+        Button(tr("Відкрити папку", "Open Folder")) { lib.open(folder: url) }
+        Button(tr("Нова папка тут…", "New Folder Here…")) { lib.promptNewFolder(inside: url) }
+        Menu(tr("Колір папки", "Folder Color")) {
             ForEach(FolderTagColor.allCases) { c in
                 Button { lib.setFolderColor(c, for: url) } label: { Text(lib.folderColor(for: url) == c ? "✓ \(c.title)" : c.title) }
             }
         }
         Divider()
         if lib.hasClipboardFiles {
-            Button("Вставити сюди (копіювати)") { lib.pasteFromClipboard(into: url, move: false) }
-            Button("Вставити сюди (перемістити)") { lib.pasteFromClipboard(into: url, move: true) }
+            Button(tr("Вставити сюди (копіювати)", "Paste Here (Copy)")) { lib.pasteFromClipboard(into: url, move: false) }
+            Button(tr("Вставити сюди (перемістити)", "Paste Here (Move)")) { lib.pasteFromClipboard(into: url, move: true) }
             Divider()
         }
         if lib.taggedCount > 0 {
-            Button("Копіювати позначені сюди (\(lib.taggedCount))") { lib.transfer(urls: lib.taggedItems.map(\.url), to: url, move: false) }
-            Button("Перемістити позначені сюди (\(lib.taggedCount))") { lib.transfer(urls: lib.taggedItems.map(\.url), to: url, move: true) }
-            Button("Нова папка з позначеними (\(lib.taggedCount))…") { lib.promptNewFolder(inside: url, offerTransferFrom: lib.taggedItems) }
+            Button(tr("Копіювати позначені сюди (\(lib.taggedCount))", "Copy Tagged Here (\(lib.taggedCount))")) { lib.transfer(urls: lib.taggedItems.map(\.url), to: url, move: false) }
+            Button(tr("Перемістити позначені сюди (\(lib.taggedCount))", "Move Tagged Here (\(lib.taggedCount))")) { lib.transfer(urls: lib.taggedItems.map(\.url), to: url, move: true) }
+            Button(tr("Нова папка з позначеними (\(lib.taggedCount))…", "New Folder from Tagged (\(lib.taggedCount))…")) { lib.promptNewFolder(inside: url, offerTransferFrom: lib.taggedItems) }
             Divider()
         }
         if !lib.targetItems.isEmpty {
-            Button("Копіювати вибрані сюди (\(lib.targetItems.count))") { lib.transfer(urls: lib.targetItems.map(\.url), to: url, move: false) }
-            Button("Перемістити вибрані сюди (\(lib.targetItems.count))") { lib.transfer(urls: lib.targetItems.map(\.url), to: url, move: true) }
+            Button(tr("Копіювати вибрані сюди (\(lib.targetItems.count))", "Copy Selected Here (\(lib.targetItems.count))")) { lib.transfer(urls: lib.targetItems.map(\.url), to: url, move: false) }
+            Button(tr("Перемістити вибрані сюди (\(lib.targetItems.count))", "Move Selected Here (\(lib.targetItems.count))")) { lib.transfer(urls: lib.targetItems.map(\.url), to: url, move: true) }
             Divider()
         }
-        Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        Button(tr("Показати у Finder", "Reveal in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 }
 
 private enum SidebarDropHelper {
     static func handle(providers: [NSItemProvider], into dest: URL, lib: Library) -> Bool {
         guard !providers.isEmpty else { return false }
-        // За замовчуванням перетягування в папку ПЕРЕМІЩУЄ файли (з ⌥ Option — копіює, як у Finder)
         let move = !NSEvent.modifierFlags.contains(.option); let snap = lib.draggedURLs; lib.draggedURLs = []
         let g = DispatchGroup(); let lock = NSLock(); var dropped: [URL] = []
         for p in providers where p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {

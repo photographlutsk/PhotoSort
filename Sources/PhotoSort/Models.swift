@@ -45,9 +45,9 @@ enum MediaFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: return "Фото й відео"
-        case .photos: return "Тільки фото"
-        case .videos: return "Тільки відео"
+        case .all: return tr("Фото й відео", "Photos & Videos")
+        case .photos: return tr("Тільки фото", "Photos Only")
+        case .videos: return tr("Тільки відео", "Videos Only")
         }
     }
 }
@@ -57,12 +57,12 @@ enum ColorLabel: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue.isEmpty ? "none" : rawValue }
     var title: String {
         switch self {
-        case .none: return "Без мітки"
-        case .red: return "Червона"
-        case .yellow: return "Жовта"
-        case .green: return "Зелена"
-        case .blue: return "Синя"
-        case .purple: return "Фіолетова"
+        case .none: return tr("Без мітки", "No Label")
+        case .red: return tr("Червона", "Red")
+        case .yellow: return tr("Жовта", "Yellow")
+        case .green: return tr("Зелена", "Green")
+        case .blue: return tr("Синя", "Blue")
+        case .purple: return tr("Фіолетова", "Purple")
         }
     }
     var color: Color {
@@ -105,14 +105,14 @@ enum SortKey: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .captureDate: return "Дата зйомки"
-        case .name: return "Ім'я файлу"
-        case .modDate: return "Дата зміни"
-        case .fileSize: return "Розмір файлу"
-        case .rating: return "Рейтинг"
-        case .label: return "Кольорова мітка"
-        case .type: return "Тип файлу"
-        case .taggedFirst: return "Позначені спершу"
+        case .captureDate: return tr("Дата зйомки", "Capture Date")
+        case .name: return tr("Ім'я файлу", "File Name")
+        case .modDate: return tr("Дата зміни", "Date Modified")
+        case .fileSize: return tr("Розмір файлу", "File Size")
+        case .rating: return tr("Рейтинг", "Rating")
+        case .label: return tr("Кольорова мітка", "Color Label")
+        case .type: return tr("Тип файлу", "File Type")
+        case .taggedFirst: return tr("Позначені спершу", "Tagged First")
         }
     }
 }
@@ -122,9 +122,9 @@ enum TagFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: return "Усі"
-        case .tagged: return "Тільки позначені"
-        case .untagged: return "Тільки непозначені"
+        case .all: return tr("Усі", "All")
+        case .tagged: return tr("Тільки позначені", "Tagged Only")
+        case .untagged: return tr("Тільки непозначені", "Untagged Only")
         }
     }
 }
@@ -146,7 +146,7 @@ struct PhotoMeta: Equatable, Sendable {
     var dimensions: String? {
         guard let w = width, let h = height, w > 0, h > 0 else { return nil }
         if duration != nil { return "\(w) × \(h)" }
-        return "\(w) × \(h) (\(String(format: "%.1f", Double(w * h) / 1_000_000)) Мп)"
+        return "\(w) × \(h) (\(String(format: "%.1f", Double(w * h) / 1_000_000)) \(tr("Мп", "MP")))"
     }
     var durationText: String? {
         guard let d = duration, d.isFinite, d >= 0 else { return nil }
@@ -159,15 +159,16 @@ struct PhotoMeta: Equatable, Sendable {
     }
     var shutterText: String? {
         guard let e = exposure, e > 0 else { return nil }
-        if e >= 1 { return String(format: e == e.rounded() ? "%.0f c" : "%.1f c", e) }
-        return "1/\(max(1, Int((1 / e).rounded()))) c"
+        let unit = tr("с", "s")
+        if e >= 1 { return String(format: e == e.rounded() ? "%.0f \(unit)" : "%.1f \(unit)", e) }
+        return "1/\(max(1, Int((1 / e).rounded()))) \(unit)"
     }
     var exposureLine: String {
         var parts: [String] = []
         if let s = shutterText { parts.append(s) }
         if let f = fNumber { parts.append(String(format: "f/%.1f", f)) }
         if let iso { parts.append("ISO \(iso)") }
-        if let fl = focalLength { parts.append(String(format: "%.0f мм", fl)) }
+        if let fl = focalLength { parts.append(String(format: "%.0f \(tr("мм", "mm"))", fl)) }
         if let b = exposureBias, b != 0 { parts.append(String(format: "%+.1f EV", b)) }
         return parts.joined(separator: "  ·  ")
     }
@@ -210,15 +211,20 @@ final class PhotoItem: ObservableObject, Identifiable, Hashable {
         isVideo = SupportedFormats.isVideo(entry.url)
     }
     var sortDate: Date { meta?.captureDate ?? modDate }
-    var baseName: String { url.deletingPathExtension().lastPathComponent }
     static func == (lhs: PhotoItem, rhs: PhotoItem) -> Bool { lhs.url == rhs.url }
     func hash(into hasher: inout Hasher) { hasher.combine(url) }
 }
 
 enum Fmt {
-    static let date: DateFormatter = {
+    private static let dateUK: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "uk_UA"); f.dateStyle = .medium; f.timeStyle = .medium; return f
     }()
+    private static let dateEN: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.dateStyle = .medium; f.timeStyle = .medium; return f
+    }()
+    static func formatDate(_ d: Date) -> String {
+        (AppLanguage.current == .uk ? dateUK : dateEN).string(from: d)
+    }
     static let bytes: ByteCountFormatter = { let f = ByteCountFormatter(); f.countStyle = .file; return f }()
     static func size(_ b: Int64) -> String { bytes.string(fromByteCount: b) }
 }

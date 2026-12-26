@@ -53,6 +53,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ukrainian.TaskInstallCert=Встановити локальний сертифікат PhotoSort у довірені (рекомендовано)
+ukrainian.SecurityGroup=Безпека:
 ukrainian.TaskContextMenu=Додати «Відкрити у PhotoSort» у контекстне меню папок
 ukrainian.InstallCertShortcut=Встановити локальний сертифікат PhotoSort
 ukrainian.ForceUninstallShortcut=Примусове видалення PhotoSort
@@ -64,6 +65,7 @@ ukrainian.ForceUninstallWorking=Видалення процесів, файлі�
 ukrainian.ForceUninstallDone=Готово! PhotoSort повністю видалено з комп'ютера.
 ukrainian.ForceUninstallDoneMsg=PhotoSort повністю видалено! Тепер можете закрити інсталятор або натиснути «Далі» для чистого встановлення.
 english.TaskInstallCert=Install PhotoSort local certificate into Trusted stores (recommended)
+english.SecurityGroup=Security:
 english.TaskContextMenu=Add "Open in PhotoSort" to folder context menu
 english.InstallCertShortcut=Install PhotoSort Local Certificate
 english.ForceUninstallShortcut=Force Uninstall PhotoSort
@@ -76,7 +78,7 @@ english.ForceUninstallDone=Done! PhotoSort has been completely removed from this
 english.ForceUninstallDoneMsg=PhotoSort has been completely removed! You may close the installer or click Next for a clean install.
 
 [Tasks]
-Name: "installcert"; Description: "{cm:TaskInstallCert}"; GroupDescription: "Безпека:"
+Name: "installcert"; Description: "{cm:TaskInstallCert}"; GroupDescription: "{cm:SecurityGroup}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "contextmenu"; Description: "{cm:TaskContextMenu}"; GroupDescription: "{cm:AdditionalIcons}"
 

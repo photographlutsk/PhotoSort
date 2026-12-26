@@ -50,7 +50,11 @@ enum IngestTypes: String, CaseIterable, Identifiable, Sendable {
     case all, rawOnly, nonRawOnly
     var id: String { rawValue }
     var title: String {
-        switch self { case .all: return "Усі фото й відео"; case .rawOnly: return "Тільки RAW"; case .nonRawOnly: return "Тільки JPEG/HEIC/Відео" }
+        switch self {
+        case .all: return tr("Усі фото й відео", "All Photos & Videos")
+        case .rawOnly: return tr("Тільки RAW", "RAW Only")
+        case .nonRawOnly: return tr("Тільки JPEG/HEIC/Відео", "JPEG/HEIC/Video Only")
+        }
     }
 }
 
@@ -112,21 +116,6 @@ enum FileOps {
             if copyfile(src.path, target.path, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 { return }
             try fm.copyItem(at: src, to: target)
         }
-    }
-
-    static func transfer(_ urls: [URL], to dest: URL, move: Bool, progress: ((Int, Int) -> Void)? = nil) -> TransferResult {
-        let destStd = dest.standardizedFileURL
-        var plan: [TransferPlanItem] = []
-        var skipped = 0
-        for src in urls {
-            let srcStd = src.standardizedFileURL
-            if move && srcStd.deletingLastPathComponent() == destStd { skipped += 1; continue }
-            let target = uniqueURL(in: dest, fileName: src.lastPathComponent)
-            plan.append(TransferPlanItem(src: srcStd, target: target, replaceExisting: false))
-        }
-        var res = transferPlan(plan, to: dest, move: move, progress: progress)
-        res.skipped += skipped
-        return res
     }
 
     static func transferPlan(_ plan: [TransferPlanItem], to dest: URL, move: Bool, progress: ((Int, Int) -> Void)? = nil) -> TransferResult {
@@ -205,7 +194,7 @@ enum FileOps {
                         errMsg = error.localizedDescription
                     }
                 } else {
-                    errMsg = "Не знайдено або папка: \(srcStd.lastPathComponent)"
+                    errMsg = tr("Не знайдено або папка: \(srcStd.lastPathComponent)", "Not found or folder: \(srcStd.lastPathComponent)")
                 }
 
                 lock.lock()

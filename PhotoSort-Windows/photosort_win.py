@@ -35,7 +35,7 @@ from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
 
 from PySide6.QtCore import (
     Qt, QSize, QRect, QRectF, QPoint, QPointF, QRunnable, QThreadPool,
-    QObject, Signal, QUrl, QMimeData, QSettings, QEvent
+    QObject, Signal, QUrl, QMimeData, QSettings, QEvent, QTimer, QLocale
 )
 from PySide6.QtGui import (
     QGuiApplication, QPixmap, QImage, QIcon, QColor, QPainter, QPainterPath,
@@ -75,6 +75,51 @@ except ImportError:
 APP_VERSION = "1.2.0"
 APP_ID = "ua.photosort.app"
 LOCAL_CERT_SUBJECT = "PhotoSort Local Code Signing"
+CURRENT_LANG = "uk"
+
+
+def tr(uk: str, en: str) -> str:
+    return en if CURRENT_LANG == "en" else uk
+
+
+def theme_title(key: str) -> str:
+    uk_en = {
+        "graphite": ("Графіт", "Graphite"),
+        "slate": ("Сіра студія", "Slate Studio"),
+        "light": ("Світла", "Light"),
+        "warm": ("Теплий камінь", "Warm Stone"),
+        "midnight": ("Холодний сланець", "Midnight Slate"),
+    }
+    pair = uk_en.get(key)
+    return tr(pair[0], pair[1]) if pair else key
+
+
+def label_title(key: str) -> str:
+    uk_en = {
+        "none": ("Без мітки", "No Label"),
+        "red": ("Червона", "Red"),
+        "yellow": ("Жовта", "Yellow"),
+        "green": ("Зелена", "Green"),
+        "blue": ("Синя", "Blue"),
+        "purple": ("Фіолетова", "Purple"),
+    }
+    pair = uk_en.get(key)
+    return tr(pair[0], pair[1]) if pair else key
+
+
+def sort_title(key: str) -> str:
+    uk_en = {
+        "capture_date": ("Дата зйомки", "Capture Date"),
+        "name": ("Ім'я файлу", "File Name"),
+        "mod_date": ("Дата зміни", "Date Modified"),
+        "size": ("Розмір файлу", "File Size"),
+        "rating": ("Рейтинг", "Rating"),
+        "label": ("Кольорова мітка", "Color Label"),
+        "type": ("Тип файлу", "File Type"),
+        "tagged_first": ("Позначені спершу", "Tagged First"),
+    }
+    pair = uk_en.get(key)
+    return tr(pair[0], pair[1]) if pair else key
 
 
 def get_arch_label() -> str:
@@ -165,7 +210,6 @@ COLOR_LABELS = [
     ("purple", "Фіолетова", "#bf5af2"),
 ]
 LABEL_COLOR_MAP = {k: c for k, _, c in COLOR_LABELS}
-LABEL_TITLE_MAP = {k: t for k, t, _ in COLOR_LABELS}
 
 # key: (title, grid_bg, card_bg, side_bg, fg, muted, accent, is_light)
 THEMES = {
@@ -190,17 +234,22 @@ SORT_KEYS = [
 
 def fmt_size(b: int) -> str:
     if b < 1024:
-        return f"{b} Б"
+        return f"{b} {tr('Б', 'B')}"
     if b < 1024 ** 2:
-        return f"{b / 1024:.1f} КБ".replace(".", ",")
+        val = f"{b / 1024:.1f}"
+        return f"{val.replace('.', ',') if CURRENT_LANG == 'uk' else val} {tr('КБ', 'KB')}"
     if b < 1024 ** 3:
-        return f"{b / (1024 ** 2):.1f} МБ".replace(".", ",")
-    return f"{b / (1024 ** 3):.2f} ГБ".replace(".", ",")
+        val = f"{b / (1024 ** 2):.1f}"
+        return f"{val.replace('.', ',') if CURRENT_LANG == 'uk' else val} {tr('МБ', 'MB')}"
+    val = f"{b / (1024 ** 3):.2f}"
+    return f"{val.replace('.', ',') if CURRENT_LANG == 'uk' else val} {tr('ГБ', 'GB')}"
 
 
 def fmt_date(ts: float) -> str:
     try:
         dt = datetime.fromtimestamp(ts)
+        if CURRENT_LANG == "en":
+            return dt.strftime("%b %d, %Y, %H:%M:%S")
         months = [
             "січ.", "лют.", "бер.", "квіт.", "трав.", "черв.",
             "лип.", "серп.", "вер.", "жовт.", "лист.", "груд."
@@ -528,6 +577,45 @@ def make_icon(name: str, color_hex: str = "#e5e7eb", size: int = 18) -> QIcon:
     elif name == "check_off":
         p.drawRoundedRect(QRectF(2.4, 2.4, s - 4.8, s - 4.8), 3.0, 3.0)
 
+    elif name == "fullscreen":
+        l = 3.0
+        p.drawLine(QPointF(2.8, 2.8 + l), QPointF(2.8, 2.8))
+        p.drawLine(QPointF(2.8, 2.8), QPointF(2.8 + l, 2.8))
+        p.drawLine(QPointF(s - 2.8 - l, 2.8), QPointF(s - 2.8, 2.8))
+        p.drawLine(QPointF(s - 2.8, 2.8), QPointF(s - 2.8, 2.8 + l))
+        p.drawLine(QPointF(2.8, s - 2.8 - l), QPointF(2.8, s - 2.8))
+        p.drawLine(QPointF(2.8, s - 2.8), QPointF(2.8 + l, s - 2.8))
+        p.drawLine(QPointF(s - 2.8 - l, s - 2.8), QPointF(s - 2.8, s - 2.8))
+        p.drawLine(QPointF(s - 2.8, s - 2.8), QPointF(s - 2.8, s - 2.8 - l))
+
+    elif name == "fullscreen_exit":
+        m = 6.2
+        p.drawLine(QPointF(2.8, m), QPointF(m, m))
+        p.drawLine(QPointF(m, m), QPointF(m, 2.8))
+        p.drawLine(QPointF(s - 2.8, m), QPointF(s - m, m))
+        p.drawLine(QPointF(s - m, m), QPointF(s - m, 2.8))
+        p.drawLine(QPointF(2.8, s - m), QPointF(m, s - m))
+        p.drawLine(QPointF(m, s - m), QPointF(m, s - 2.8))
+        p.drawLine(QPointF(s - 2.8, s - m), QPointF(s - m, s - m))
+        p.drawLine(QPointF(s - m, s - m), QPointF(s - m, s - 2.8))
+
+    elif name == "play":
+        tri = QPolygonF([QPointF(5.0, 3.2), QPointF(s - 3.6, s / 2.0), QPointF(5.0, s - 3.2)])
+        p.setBrush(QBrush(col))
+        p.drawPolygon(tri)
+
+    elif name == "pause":
+        p.setBrush(QBrush(col))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(4.4, 3.4, 3.0, s - 6.8), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(s - 7.4, 3.4, 3.0, s - 6.8), 1.0, 1.0)
+
+    elif name == "globe":
+        r = QRectF(2.6, 2.6, s - 5.2, s - 5.2)
+        p.drawEllipse(r)
+        p.drawEllipse(QRectF(s * 0.34, 2.6, s * 0.32, s - 5.2))
+        p.drawLine(QPointF(2.8, s / 2.0), QPointF(s - 2.8, s / 2.0))
+
     p.end()
     return QIcon(pm)
 
@@ -578,16 +666,17 @@ class PhotoMeta:
     def dimensions(self) -> Optional[str]:
         if self.width and self.height:
             mp = (self.width * self.height) / 1_000_000.0
-            return f"{self.width} × {self.height} ({mp:.1f} Мп)"
+            return f"{self.width} × {self.height} ({mp:.1f} {tr('Мп', 'MP')})"
         return None
 
     @property
     def shutter_text(self) -> Optional[str]:
         if not self.exposure or self.exposure <= 0:
             return None
+        u = tr("с", "s")
         if self.exposure >= 1:
-            return f"{self.exposure:.0f} c" if self.exposure == round(self.exposure) else f"{self.exposure:.1f} c"
-        return f"1/{max(1, int(round(1.0 / self.exposure)))} c"
+            return f"{self.exposure:.0f} {u}" if self.exposure == round(self.exposure) else f"{self.exposure:.1f} {u}"
+        return f"1/{max(1, int(round(1.0 / self.exposure)))} {u}"
 
     @property
     def exposure_line(self) -> str:
@@ -599,7 +688,7 @@ class PhotoMeta:
         if self.iso:
             parts.append(f"ISO {self.iso}")
         if self.focal_length:
-            parts.append(f"{self.focal_length:.0f} мм")
+            parts.append(f"{self.focal_length:.0f} {tr('мм', 'mm')}")
         return " · ".join(parts)
 
 
@@ -1244,7 +1333,7 @@ class PhotoCardDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(pill, 8.0, 8.0)
             painter.setPen(QColor("#ffffff"))
             painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, "ВІДЕО")
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, tr("ВІДЕО", "VIDEO"))
         elif it.ann.rotation % 360 != 0:
             pill = QRectF(thumb_rect.right() - 40, thumb_rect.top() + 4, 36, 15)
             ac = QColor(accent_hex)
@@ -1461,33 +1550,36 @@ class DriveRowWidget(QWidget):
 class ConflictDialog(QDialog):
     def __init__(self, filename: str, dest_name: str, suggested: str, remaining: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Файл уже існує")
+        self.setWindowTitle(tr("Файл уже існує", "File Already Exists"))
         self.choice = "cancel"
         self.new_name = suggested
         self.apply_all = False
 
         layout = QVBoxLayout(self)
-        msg = f"У папці «{dest_name}» вже є файл «{filename}»."
+        msg = tr(
+            f"У папці «{dest_name}» вже є файл «{filename}».",
+            f"Folder “{dest_name}” already contains “{filename}”.",
+        )
         if remaining > 0:
-            msg += f" (ще конфліктів: {remaining})"
+            msg += tr(f" (ще конфліктів: {remaining})", f" ({remaining} more conflicts)")
         layout.addWidget(QLabel(msg))
 
         self.name_edit = QLineEdit(suggested)
-        layout.addWidget(QLabel("Нове ім'я (для «Перейменувати»):"))
+        layout.addWidget(QLabel(tr("Нове ім'я (для «Перейменувати»):", "New name (for Rename):")))
         layout.addWidget(self.name_edit)
 
-        self.all_cb = QCheckBox(f"Застосувати до всіх конфліктів ({remaining + 1})")
+        self.all_cb = QCheckBox(tr(f"Застосувати до всіх конфліктів ({remaining + 1})", f"Apply to all conflicts ({remaining + 1})"))
         if remaining == 0:
             self.all_cb.setVisible(False)
         layout.addWidget(self.all_cb)
 
         btns = QHBoxLayout()
         for label, key in [
-            ("Замінити", "replace"),
-            ("Копіювати дубль", "duplicate"),
-            ("Перейменувати", "rename"),
-            ("Пропустити", "skip"),
-            ("Скасувати", "cancel"),
+            (tr("Замінити", "Replace"), "replace"),
+            (tr("Копіювати дубль", "Keep Both"), "duplicate"),
+            (tr("Перейменувати", "Rename"), "rename"),
+            (tr("Пропустити", "Skip"), "skip"),
+            (tr("Скасувати", "Cancel"), "cancel"),
         ]:
             b = QPushButton(label)
             b.clicked.connect(lambda checked=False, k=key: self._pick(k))
@@ -1505,7 +1597,11 @@ class MetadataDialog(QDialog):
     def __init__(self, targets: List[MediaItem], parent=None):
         super().__init__(parent)
         self.targets = targets
-        title = f"Метадані IPTC — {targets[0].name}" if len(targets) == 1 else f"Метадані IPTC ({len(targets)} файлів)"
+        title = (
+            tr(f"Метадані IPTC — {targets[0].name}", f"IPTC Metadata — {targets[0].name}")
+            if len(targets) == 1
+            else tr(f"Метадані IPTC ({len(targets)} файлів)", f"IPTC Metadata ({len(targets)} files)")
+        )
         self.setWindowTitle(title)
         self.resize(440, 310)
         first = targets[0].ann
@@ -1514,25 +1610,25 @@ class MetadataDialog(QDialog):
         self.caption_edit = QTextEdit()
         self.caption_edit.setFixedHeight(76)
         self.caption_edit.setPlainText(first.caption if len(targets) == 1 else "")
-        lay.addRow("Підпис:", self.caption_edit)
+        lay.addRow(tr("Підпис:", "Caption:"), self.caption_edit)
 
         self.keywords_edit = QLineEdit(", ".join(first.keywords) if len(targets) == 1 else "")
-        self.keywords_edit.setPlaceholderText("через кому, напр.: весілля, портрет, сад")
-        lay.addRow("Ключові слова:", self.keywords_edit)
+        self.keywords_edit.setPlaceholderText(tr("через кому, напр.: весілля, портрет, сад", "comma-separated, e.g.: wedding, portrait, garden"))
+        lay.addRow(tr("Ключові слова:", "Keywords:"), self.keywords_edit)
 
         self.creator_edit = QLineEdit(first.creator if len(targets) == 1 else "")
-        lay.addRow("Автор:", self.creator_edit)
+        lay.addRow(tr("Автор:", "Creator:"), self.creator_edit)
 
         self.copyright_edit = QLineEdit(first.copyright if len(targets) == 1 else "")
-        lay.addRow("Копірайт:", self.copyright_edit)
+        lay.addRow(tr("Копірайт:", "Copyright:"), self.copyright_edit)
 
-        note = QLabel("Зберігається у XMP-файлі поруч із фото (оригінал не змінюється).")
+        note = QLabel(tr("Зберігається у XMP-файлі поруч із фото (оригінал не змінюється).", "Saved in an XMP sidecar next to the photo (original is untouched)."))
         note.setWordWrap(True)
         lay.addRow(note)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        btns.button(QDialogButtonBox.StandardButton.Save).setText("Зберегти")
-        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
+        btns.button(QDialogButtonBox.StandardButton.Save).setText(tr("Зберегти", "Save"))
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("Скасувати", "Cancel"))
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         lay.addRow(btns)
@@ -1558,46 +1654,46 @@ class MetadataDialog(QDialog):
 class IngestDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Імпорт з карти пам'яті")
+        self.setWindowTitle(tr("Імпорт з карти пам'яті", "Import from Memory Card"))
         self.resize(500, 260)
         lay = QFormLayout(self)
 
         src_row = QHBoxLayout()
         self.src_edit = QLineEdit(self._detect_sd_card())
-        b_src = QPushButton("Обрати…")
+        b_src = QPushButton(tr("Обрати…", "Browse…"))
         b_src.clicked.connect(lambda: self._pick_dir(self.src_edit))
         src_row.addWidget(self.src_edit, 1)
         src_row.addWidget(b_src)
-        lay.addRow("Джерело (карта/папка):", src_row)
+        lay.addRow(tr("Джерело (карта/папка):", "Source (card/folder):"), src_row)
 
         dst_row = QHBoxLayout()
         self.dst_edit = QLineEdit(str(Path.home() / "Pictures"))
-        b_dst = QPushButton("Обрати…")
+        b_dst = QPushButton(tr("Обрати…", "Browse…"))
         b_dst.clicked.connect(lambda: self._pick_dir(self.dst_edit))
         dst_row.addWidget(self.dst_edit, 1)
         dst_row.addWidget(b_dst)
-        lay.addRow("Основна папка:", dst_row)
+        lay.addRow(tr("Основна папка:", "Primary folder:"), dst_row)
 
         bak_row = QHBoxLayout()
         self.bak_edit = QLineEdit("")
-        self.bak_edit.setPlaceholderText("Необов'язково")
-        b_bak = QPushButton("Обрати…")
+        self.bak_edit.setPlaceholderText(tr("Необов'язково", "Optional"))
+        b_bak = QPushButton(tr("Обрати…", "Browse…"))
         b_bak.clicked.connect(lambda: self._pick_dir(self.bak_edit))
         bak_row.addWidget(self.bak_edit, 1)
         bak_row.addWidget(b_bak)
-        lay.addRow("Резервна копія:", bak_row)
+        lay.addRow(tr("Резервна копія:", "Backup folder:"), bak_row)
 
-        self.by_date_cb = QCheckBox("Створювати підпапку з датою (РРРР-ММ-ДД)")
+        self.by_date_cb = QCheckBox(tr("Створювати підпапку з датою (РРРР-ММ-ДД)", "Create date subfolder (YYYY-MM-DD)"))
         self.by_date_cb.setChecked(True)
         lay.addRow(self.by_date_cb)
 
-        self.skip_dup_cb = QCheckBox("Пропускати файли, які вже існують у папці призначення")
+        self.skip_dup_cb = QCheckBox(tr("Пропускати файли, які вже існують у папці призначення", "Skip files that already exist in destination"))
         self.skip_dup_cb.setChecked(True)
         lay.addRow(self.skip_dup_cb)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        btns.button(QDialogButtonBox.StandardButton.Ok).setText("Імпортувати")
-        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Імпортувати", "Import"))
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("Скасувати", "Cancel"))
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         lay.addRow(btns)
@@ -1611,7 +1707,7 @@ class IngestDialog(QDialog):
         return ""
 
     def _pick_dir(self, target: QLineEdit) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Виберіть папку", target.text())
+        d = QFileDialog.getExistingDirectory(self, tr("Виберіть папку", "Select folder"), target.text())
         if d:
             target.setText(d)
 
@@ -1619,34 +1715,34 @@ class IngestDialog(QDialog):
 class ExportDialog(QDialog):
     def __init__(self, count: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Експорт фото ({count})")
+        self.setWindowTitle(tr(f"Експорт фото ({count})", f"Export Photos ({count})"))
         self.resize(400, 220)
         layout = QFormLayout(self)
 
         self.fmt_combo = QComboBox()
         self.fmt_combo.addItems(["JPEG", "PNG", "TIFF", "WEBP"])
-        layout.addRow("Формат:", self.fmt_combo)
+        layout.addRow(tr("Формат:", "Format:"), self.fmt_combo)
 
         self.size_combo = QComboBox()
-        self.size_combo.addItems(["Оригінал", "4000 px", "2560 px", "1920 px", "1280 px"])
-        layout.addRow("Розмір (довга сторона):", self.size_combo)
+        self.size_combo.addItems([tr("Оригінал", "Original"), "4000 px", "2560 px", "1920 px", "1280 px"])
+        layout.addRow(tr("Розмір (довга сторона):", "Size (long edge):"), self.size_combo)
 
         self.quality_spin = QSpinBox()
         self.quality_spin.setRange(50, 100)
         self.quality_spin.setValue(90)
         self.quality_spin.setSuffix("%")
-        layout.addRow("Якість:", self.quality_spin)
+        layout.addRow(tr("Якість:", "Quality:"), self.quality_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Обрати папку й експортувати…")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Обрати папку й експортувати…", "Choose Folder & Export…"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("Скасувати", "Cancel"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
     def selected_max_px(self) -> Optional[int]:
         txt = self.size_combo.currentText()
-        if txt == "Оригінал":
+        if self.size_combo.currentIndex() == 0:
             return None
         return int(txt.split()[0])
 
@@ -1654,7 +1750,7 @@ class ExportDialog(QDialog):
 class CertificateDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Сертифікат і про програму — PhotoSort")
+        self.setWindowTitle(tr("Сертифікат і про програму — PhotoSort", "Certificate & About — PhotoSort"))
         self.resize(500, 310)
         self.cer_path = find_local_cert_path()
 
@@ -1666,35 +1762,40 @@ class CertificateDialog(QDialog):
         header.setFont(font)
         layout.addWidget(header)
 
-        raw_status = "rawpy (LibRaw)" if rawpy is not None else "вбудований pure-Python екстрактор JPEG-прев'ю"
-        heif_status = "увімкнено" if "pillow_heif" in sys.modules else "недоступно"
-        layout.addWidget(QLabel(f"RAW-рушій: {raw_status}\nHEIC/HEIF: {heif_status}"))
+        raw_status = "rawpy (LibRaw)" if rawpy is not None else tr("вбудований pure-Python екстрактор JPEG-прев'ю", "built-in pure-Python JPEG preview extractor")
+        heif_status = tr("увімкнено", "enabled") if "pillow_heif" in sys.modules else tr("недоступно", "unavailable")
+        layout.addWidget(QLabel(tr(f"RAW-рушій: {raw_status}\nHEIC/HEIF: {heif_status}", f"RAW engine: {raw_status}\nHEIC/HEIF: {heif_status}")))
 
         self.status_lbl = QLabel("")
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
         note = QLabel(
-            "Локальний сертифікат Authenticode додає довіру до PhotoSort.exe "
-            "та майбутніх оновлень на цьому ПК після додавання до сховищ "
-            "Root і TrustedPublisher."
+            tr(
+                "Локальний сертифікат Authenticode додає довіру до PhotoSort.exe "
+                "та майбутніх оновлень на цьому ПК після додавання до сховищ "
+                "Root і TrustedPublisher.",
+                "The local Authenticode certificate makes Windows trust PhotoSort.exe "
+                "and future updates on this PC after installation into Root and "
+                "TrustedPublisher stores.",
+            )
         )
         note.setWordWrap(True)
         layout.addWidget(note)
 
         btns = QHBoxLayout()
-        self.btn_install = QPushButton("Встановити локальний сертифікат у Windows (UAC)")
+        self.btn_install = QPushButton(tr("Встановити локальний сертифікат у Windows (UAC)", "Install Local Certificate in Windows (UAC)"))
         self.btn_install.clicked.connect(self._install_cert)
         btns.addWidget(self.btn_install)
 
-        btn_folder = QPushButton("Папка сертифіката")
+        btn_folder = QPushButton(tr("Папка сертифіката", "Certificate Folder"))
         btn_folder.setEnabled(self.cer_path is not None)
         btn_folder.clicked.connect(self._open_cert_folder)
         btns.addWidget(btn_folder)
         layout.addLayout(btns)
 
         close_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close_box.button(QDialogButtonBox.StandardButton.Close).setText("Закрити")
+        close_box.button(QDialogButtonBox.StandardButton.Close).setText(tr("Закрити", "Close"))
         close_box.rejected.connect(self.reject)
         layout.addWidget(close_box)
 
@@ -1702,17 +1803,17 @@ class CertificateDialog(QDialog):
 
     def _refresh_status(self) -> None:
         if self.cer_path is None:
-            self.status_lbl.setText("Локальний сертифікат: файл PhotoSort-LocalCert.cer не знайдено.")
+            self.status_lbl.setText(tr("Локальний сертифікат: файл PhotoSort-LocalCert.cer не знайдено.", "Local certificate: PhotoSort-LocalCert.cer not found."))
             self.btn_install.setEnabled(False)
             return
         trusted = is_local_cert_trusted_windows()
         if trusted is True:
-            state_txt = "Довірений у Windows (Root)"
+            state_txt = tr("Довірений у Windows (Root)", "Trusted in Windows (Root)")
         elif trusted is False:
-            state_txt = "Ще не встановлено у довірені сховища Windows"
+            state_txt = tr("Ще не встановлено у довірені сховища Windows", "Not yet installed into Windows trusted stores")
         else:
-            state_txt = "Доступний (перевірка довіри працює лише у Windows)"
-        self.status_lbl.setText(f"Сертифікат: {self.cer_path.name}\nСтатус: {state_txt}\nШлях: {self.cer_path}")
+            state_txt = tr("Доступний (перевірка довіри працює лише у Windows)", "Available (trust check works on Windows only)")
+        self.status_lbl.setText(tr(f"Сертифікат: {self.cer_path.name}\nСтатус: {state_txt}\nШлях: {self.cer_path}", f"Certificate: {self.cer_path.name}\nStatus: {state_txt}\nPath: {self.cer_path}"))
         self.btn_install.setEnabled(os.name == "nt")
 
     def _install_cert(self) -> None:
@@ -1749,6 +1850,14 @@ class PhotoSortWindow(QMainWindow):
         self.resize(1440, 900)
 
         self.settings = QSettings("PhotoSort", "PhotoSortWindows")
+        global CURRENT_LANG
+        saved_lang = self.settings.value("language", "")
+        if saved_lang in ("uk", "en"):
+            self.lang = saved_lang
+        else:
+            self.lang = "uk" if QLocale.system().name().lower().startswith("uk") else "en"
+        CURRENT_LANG = self.lang
+
         saved_theme = self.settings.value("theme", "graphite")
         self.theme_key = saved_theme if saved_theme in THEMES else "graphite"
 
@@ -1771,6 +1880,15 @@ class PhotoSortWindow(QMainWindow):
         self.thumb_size = int(self.settings.value("thumbSize", 170))
         self.busy = False
 
+        self.is_fullscreen = False
+        self._saved_panels = (True, True)
+        self.slideshow_active = False
+        self.slideshow_interval_sec = max(1, min(60, int(self.settings.value("slideshowInterval", 3))))
+        loop_val = self.settings.value("slideshowLoop", True)
+        self.slideshow_loop = loop_val if isinstance(loop_val, bool) else str(loop_val).lower() not in ("false", "0")
+        self.slideshow_timer = QTimer(self)
+        self.slideshow_timer.timeout.connect(self._slideshow_tick)
+
         self.pool = QThreadPool.globalInstance()
         self.thumb_signals = ThumbSignals()
         self.thumb_signals.loaded.connect(self._on_thumb_loaded)
@@ -1780,7 +1898,7 @@ class PhotoSortWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme(self.theme_key)
-        self._populate_sidebar()
+        self._retranslate_ui()
         self._update_folder_header()
         self._update_status_bar()
 
@@ -1854,7 +1972,7 @@ class PhotoSortWindow(QMainWindow):
         self.toolbar_frame.setFixedHeight(48)
         tb = QHBoxLayout(self.toolbar_frame)
         tb.setContentsMargins(10, 6, 10, 6)
-        tb.setSpacing(5)
+        tb.setSpacing(4)
 
         # Ліва група: сайдбар, відкрити, імпорт SD + назва папки
         self.btn_sidebar = self._make_tb_btn("Диски й папки", checkable=True)
@@ -1956,25 +2074,35 @@ class PhotoSortWindow(QMainWindow):
         tb.addWidget(self.lbl_thumb_lg)
         tb.addSpacing(4)
 
-        self.btn_rotate = self._make_tb_btn("Поворот і автоповорот")
+        self.btn_fullscreen = self._make_tb_btn(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.btn_fullscreen.clicked.connect(self.toggle_fullscreen)
+        tb.addWidget(self.btn_fullscreen)
+
+        self.btn_slideshow = self._make_tb_btn(tr("Слайдшоу (S)", "Slideshow (S)"))
+        self.btn_slideshow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb.addWidget(self.btn_slideshow)
+
+        self.btn_rotate = self._make_tb_btn(tr("Поворот і автоповорот", "Rotate & Auto-Orient"))
         self.btn_rotate.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_rotate)
 
-        self.btn_more = self._make_tb_btn("Дії")
+        self.btn_more = self._make_tb_btn(tr("Дії", "Actions"))
         self.btn_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_more)
 
-        # Три останні кнопки (виправлені, чіткі векторні, повністю робочі):
-        # 1. Тема оформлення  2. Поділитися  3. Права панель інформації
-        self.btn_theme = self._make_tb_btn("Вибір теми оформлення")
+        self.btn_theme = self._make_tb_btn(tr("Вибір теми оформлення", "Choose theme"))
         self.btn_theme.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_theme)
 
-        self.btn_share = self._make_tb_btn("Поділитися / Надіслати")
+        self.btn_lang = self._make_tb_btn(tr("Мова / Language", "Language"))
+        self.btn_lang.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb.addWidget(self.btn_lang)
+
+        self.btn_share = self._make_tb_btn(tr("Поділитися / Надіслати", "Share"))
         self.btn_share.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_share)
 
-        self.btn_info = self._make_tb_btn("Панель інформації (I)", checkable=True)
+        self.btn_info = self._make_tb_btn(tr("Панель інформації (I)", "Inspector (I)"), checkable=True)
         self.btn_info.setChecked(True)
         self.btn_info.clicked.connect(self._toggle_info)
         tb.addWidget(self.btn_info)
@@ -1982,9 +2110,9 @@ class PhotoSortWindow(QMainWindow):
         tb.addSpacing(4)
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("SearchBox")
-        self.search_edit.setPlaceholderText("Ім'я, ключові слова, камера")
+        self.search_edit.setPlaceholderText(tr("Ім'я, ключові слова, камера", "Name, keywords, camera"))
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setFixedWidth(185)
+        self.search_edit.setFixedWidth(155)
         self.search_edit.textChanged.connect(self._on_search)
         self.search_edit.installEventFilter(self)
         tb.addWidget(self.search_edit)
@@ -2061,16 +2189,38 @@ class PhotoSortWindow(QMainWindow):
         self.zoom_view.customContextMenuRequested.connect(self._show_preview_context_menu)
         pv_grid.addWidget(self.zoom_view, 0, 0)
 
-        # Верхній правий хрестик закриття перегляду
+        # Верхній лівий індикатор слайдшоу
+        self.pv_slideshow_badge = QLabel("")
+        self.pv_slideshow_badge.setStyleSheet(
+            "background: rgba(20,22,26,210); color: #ffffff; border: 1px solid rgba(255,255,255,40);"
+            "border-radius: 12px; padding: 4px 10px; font-size: 11px; font-weight: 700;"
+        )
+        self.pv_slideshow_badge.setVisible(False)
+        ss_badge_wrap = QHBoxLayout()
+        ss_badge_wrap.setContentsMargins(14, 14, 0, 0)
+        ss_badge_wrap.addWidget(self.pv_slideshow_badge)
+        ss_badge_wrap.addStretch(1)
+        pv_grid.addLayout(ss_badge_wrap, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+        # Верхній правий повний екран + хрестик закриття перегляду
+        self.btn_pv_fs = QToolButton(self.preview_page)
+        self.btn_pv_fs.setObjectName("PvCloseBtn")
+        self.btn_pv_fs.setIcon(make_icon("fullscreen", "#141414", 14))
+        self.btn_pv_fs.setFixedSize(28, 28)
+        self.btn_pv_fs.setToolTip(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.btn_pv_fs.clicked.connect(self.toggle_fullscreen)
+
         self.btn_pv_close = QToolButton(self.preview_page)
         self.btn_pv_close.setObjectName("PvCloseBtn")
         self.btn_pv_close.setIcon(make_icon("close_x", "#141414", 14))
         self.btn_pv_close.setFixedSize(28, 28)
-        self.btn_pv_close.setToolTip("Закрити перегляд (Esc)")
-        self.btn_pv_close.clicked.connect(lambda: self.set_tab(0))
+        self.btn_pv_close.setToolTip(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
+        self.btn_pv_close.clicked.connect(lambda: self.exit_fullscreen() if self.is_fullscreen else self.set_tab(0))
         close_wrap = QHBoxLayout()
         close_wrap.setContentsMargins(0, 14, 14, 0)
+        close_wrap.setSpacing(8)
         close_wrap.addStretch(1)
+        close_wrap.addWidget(self.btn_pv_fs)
         close_wrap.addWidget(self.btn_pv_close)
         pv_grid.addLayout(close_wrap, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
 
@@ -2144,17 +2294,31 @@ class PhotoSortWindow(QMainWindow):
         hud_row1.addWidget(btn_zi)
 
         hud_row1.addWidget(self._hud_sep())
-        btn_hcp = self._make_hud_btn("Копіювати у буфер (Ctrl+C)", "copy")
+        self.hud_ss_btn = self._make_hud_btn(tr("Слайдшоу (S)", "Slideshow (S)"), "play")
+        self.hud_ss_btn.clicked.connect(self.toggle_slideshow)
+        self.hud_ss_int_btn = QToolButton()
+        self.hud_ss_int_btn.setObjectName("HudPillBtn")
+        self.hud_ss_int_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.hud_ss_int_btn.setText(f"{self.slideshow_interval_sec}{tr('с', 's')}")
+        self.hud_ss_int_btn.setToolTip(tr("Інтервал слайдшоу", "Slideshow interval"))
+        self.hud_fs_btn = self._make_hud_btn(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"), "fullscreen")
+        self.hud_fs_btn.clicked.connect(self.toggle_fullscreen)
+        hud_row1.addWidget(self.hud_ss_btn)
+        hud_row1.addWidget(self.hud_ss_int_btn)
+        hud_row1.addWidget(self.hud_fs_btn)
+
+        hud_row1.addWidget(self._hud_sep())
+        btn_hcp = self._make_hud_btn(tr("Копіювати у буфер (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), "copy")
         btn_hcp.clicked.connect(self.copy_selected_to_clipboard)
-        btn_hcf = self._make_hud_btn("Копіювати в папку…", "folder_plus")
+        btn_hcf = self._make_hud_btn(tr("Копіювати в папку…", "Copy to folder…"), "folder_plus")
         btn_hcf.clicked.connect(lambda: self.transfer_dialog(move=False))
-        btn_hmf = self._make_hud_btn("Перемістити в папку…", "folder")
+        btn_hmf = self._make_hud_btn(tr("Перемістити в папку…", "Move to folder…"), "folder")
         btn_hmf.clicked.connect(lambda: self.transfer_dialog(move=True))
-        btn_hex = self._make_hud_btn("Експортувати фото…", "export_down")
+        btn_hex = self._make_hud_btn(tr("Експортувати фото…", "Export photo…"), "export_down")
         btn_hex.clicked.connect(self.open_export_dialog)
-        btn_hsh = self._make_hud_btn("Поділитися / Відкрити…", "share_up")
+        btn_hsh = self._make_hud_btn(tr("Поділитися / Відкрити…", "Share…"), "share_up")
         btn_hsh.clicked.connect(self._share_selected_quick)
-        btn_htr = self._make_hud_btn("У Кошик (Delete)", "trash")
+        btn_htr = self._make_hud_btn(tr("У Кошик (Delete)", "Move to Trash (Delete)"), "trash")
         btn_htr.clicked.connect(self.trash_selected)
         for bw in (btn_hcp, btn_hcf, btn_hmf, btn_hex, btn_hsh, btn_htr):
             hud_row1.addWidget(bw)
@@ -2172,6 +2336,8 @@ class PhotoSortWindow(QMainWindow):
         hud_wrap.addWidget(self.preview_hud)
         hud_wrap.addStretch(1)
         pv_grid.addLayout(hud_wrap, 0, 0, Qt.AlignmentFlag.AlignBottom)
+        self.pv_slideshow_badge.raise_()
+        self.btn_pv_fs.raise_()
         self.btn_pv_close.raise_()
         self.preview_hud.raise_()
         self.stack.addWidget(self.preview_page)
@@ -2210,9 +2376,9 @@ class PhotoSortWindow(QMainWindow):
         self.chk_tag.clicked.connect(self.toggle_tag_selected)
         rc_l.addWidget(self.chk_tag)
 
-        lbl_eval = QLabel("Оцінити фото")
-        lbl_eval.setObjectName("MutedSmall")
-        rc_l.addWidget(lbl_eval)
+        self.lbl_eval = QLabel("Оцінити фото")
+        self.lbl_eval.setObjectName("MutedSmall")
+        rc_l.addWidget(self.lbl_eval)
 
         stars_row = QHBoxLayout()
         stars_row.setSpacing(4)
@@ -2255,9 +2421,9 @@ class PhotoSortWindow(QMainWindow):
         rc_l.addWidget(div_r)
 
         rf_head = QHBoxLayout()
-        lbl_rf = QLabel("ПОКАЗАТИ ЗА РЕЙТИНГОМ")
-        lbl_rf.setObjectName("SectionHeader")
-        rf_head.addWidget(lbl_rf)
+        self.lbl_rf = QLabel("ПОКАЗАТИ ЗА РЕЙТИНГОМ")
+        self.lbl_rf.setObjectName("SectionHeader")
+        rf_head.addWidget(self.lbl_rf)
         rf_head.addStretch(1)
         self.btn_rf_all = QPushButton("Усі")
         self.btn_rf_all.setObjectName("LinkBtn")
@@ -2285,7 +2451,8 @@ class PhotoSortWindow(QMainWindow):
         il.addWidget(self.rate_card)
 
         # ПОВОРОТ
-        il.addWidget(self._section_label("ПОВОРОТ"))
+        self.lbl_rot_sec = self._section_label("ПОВОРОТ")
+        il.addWidget(self.lbl_rot_sec)
         rot_row = QHBoxLayout()
         rot_row.setSpacing(6)
         self.btn_info_rot_l = QPushButton()
@@ -2314,14 +2481,16 @@ class PhotoSortWindow(QMainWindow):
         il.addLayout(rot_row)
 
         # ШВИДКЕ НАДСИЛАННЯ
-        il.addWidget(self._section_label("ШВИДКЕ НАДСИЛАННЯ"))
+        self.lbl_share_sec = self._section_label("ШВИДКЕ НАДСИЛАННЯ")
+        il.addWidget(self.lbl_share_sec)
         self.btn_quick_share = QPushButton(" Поділитися / Копіювати…")
         self.btn_quick_share.setObjectName("SoftBtn")
         self.btn_quick_share.clicked.connect(self._share_selected_quick)
         il.addWidget(self.btn_quick_share)
 
         # ФАЙЛ
-        il.addWidget(self._section_label("ФАЙЛ"))
+        self.lbl_file_sec = self._section_label("ФАЙЛ")
+        il.addWidget(self.lbl_file_sec)
         self.file_grid = QGridLayout()
         self.file_grid.setContentsMargins(0, 0, 0, 0)
         self.file_grid.setHorizontalSpacing(10)
@@ -2340,7 +2509,8 @@ class PhotoSortWindow(QMainWindow):
         il.addLayout(self.exif_grid)
 
         # ОПИС (IPTC)
-        il.addWidget(self._section_label("ОПИС (IPTC)"))
+        self.lbl_iptc_sec = self._section_label("ОПИС (IPTC)")
+        il.addWidget(self.lbl_iptc_sec)
         self.iptc_grid = QGridLayout()
         self.iptc_grid.setContentsMargins(0, 0, 0, 0)
         self.iptc_grid.setHorizontalSpacing(10)
@@ -2461,11 +2631,16 @@ class PhotoSortWindow(QMainWindow):
         _sc("Е", self.toggle_tag_selected, True)
         _sc("Z", self.toggle_zoom_preview, True)
         _sc("Я", self.toggle_zoom_preview, True)
+        _sc("F", self.toggle_fullscreen, True)
+        _sc("А", self.toggle_fullscreen, True)
+        _sc("F11", self.toggle_fullscreen)
+        _sc("S", self.toggle_slideshow, True)
+        _sc("І", self.toggle_slideshow, True)
         _sc("I", self._toggle_info, True)
         _sc("Ш", self._toggle_info, True)
         _sc("Escape", self._on_escape)
         _sc("Return", self.toggle_preview, True)
-        _sc("Space", self.toggle_preview, True)
+        _sc("Space", self._on_space, True)
         _sc("[", lambda: self.rotate_selected(-90), True)
         _sc("Х", lambda: self.rotate_selected(-90), True)
         _sc("]", lambda: self.rotate_selected(90), True)
@@ -2512,128 +2687,163 @@ class PhotoSortWindow(QMainWindow):
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(10)
 
-        head = QLabel("Конвертація та експорт фото")
-        head.setStyleSheet("font-size: 16px; font-weight: 700;")
-        lay.addRow(head)
+        self.conv_head = QLabel(tr("Конвертація та експорт фото", "Convert & Export Photos"))
+        self.conv_head.setStyleSheet("font-size: 16px; font-weight: 700;")
+        lay.addRow(self.conv_head)
 
+        self.conv_src_lbl = QLabel(tr("Джерело:", "Source:"))
         self.conv_src_combo = QComboBox()
-        self.conv_src_combo.addItems(["Вибрані фото", "Позначені фото", "Усі видимі фото"])
-        lay.addRow("Джерело:", self.conv_src_combo)
+        self.conv_src_combo.addItems([tr("Вибрані фото", "Selected photos"), tr("Позначені фото", "Tagged photos"), tr("Усі видимі фото", "All visible photos")])
+        lay.addRow(self.conv_src_lbl, self.conv_src_combo)
 
+        self.conv_fmt_lbl = QLabel(tr("Формат:", "Format:"))
         self.conv_fmt_combo = QComboBox()
         self.conv_fmt_combo.addItems(["JPEG", "PNG", "TIFF", "WEBP"])
-        lay.addRow("Формат:", self.conv_fmt_combo)
+        lay.addRow(self.conv_fmt_lbl, self.conv_fmt_combo)
 
+        self.conv_size_lbl = QLabel(tr("Розмір (довга сторона):", "Size (long edge):"))
         self.conv_size_combo = QComboBox()
-        self.conv_size_combo.addItems(["Оригінал", "4000 px", "2560 px", "1920 px", "1280 px"])
-        lay.addRow("Розмір (довга сторона):", self.conv_size_combo)
+        self.conv_size_combo.addItems([tr("Оригінал", "Original"), "4000 px", "2560 px", "1920 px", "1280 px"])
+        lay.addRow(self.conv_size_lbl, self.conv_size_combo)
 
+        self.conv_quality_lbl = QLabel(tr("Якість:", "Quality:"))
         self.conv_quality_spin = QSpinBox()
         self.conv_quality_spin.setRange(50, 100)
         self.conv_quality_spin.setValue(90)
         self.conv_quality_spin.setSuffix("%")
-        lay.addRow("Якість:", self.conv_quality_spin)
+        lay.addRow(self.conv_quality_lbl, self.conv_quality_spin)
 
-        btn_go = QPushButton("Обрати папку й експортувати…")
-        btn_go.setObjectName("PrimaryPill")
-        btn_go.clicked.connect(self._run_embedded_export)
-        lay.addRow(btn_go)
+        self.conv_go_btn = QPushButton(tr("Обрати папку й експортувати…", "Choose Folder & Export…"))
+        self.conv_go_btn.setObjectName("PrimaryPill")
+        self.conv_go_btn.clicked.connect(self._run_embedded_export)
+        lay.addRow(self.conv_go_btn)
 
         outer.addWidget(card)
         return page
 
+    def _build_slideshow_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction(
+            tr("Зупинити слайдшоу (S)", "Stop Slideshow (S)") if self.slideshow_active else tr("Запустити слайдшоу (S)", "Start Slideshow (S)"),
+            self.toggle_slideshow,
+        )
+        m.addAction(tr("Слайдшоу на весь екран", "Start Fullscreen Slideshow"), lambda: self.start_slideshow(enter_fullscreen=True))
+        m.addSeparator()
+        for sec in (2, 3, 5, 8, 10):
+            act = m.addAction(f"{sec} {tr('с', 's')}", lambda s=sec: self._set_slideshow_interval(s))
+            act.setCheckable(True)
+            act.setChecked(self.slideshow_interval_sec == sec)
+        m.addSeparator()
+        a_loop = m.addAction(tr("Повторювати по колу", "Loop Slideshow"), self._toggle_slideshow_loop)
+        a_loop.setCheckable(True)
+        a_loop.setChecked(self.slideshow_loop)
+        return m
+
     def _build_toolbar_menus(self) -> None:
         # Сортування
         m_sort = QMenu(self)
-        for key, title in SORT_KEYS:
-            act = m_sort.addAction(title, lambda k=key: self._set_sort(k))
+        for key, _ in SORT_KEYS:
+            act = m_sort.addAction(sort_title(key), lambda k=key: self._set_sort(k))
             act.setCheckable(True)
             act.setChecked(self.sort_key == key)
         m_sort.addSeparator()
-        a_asc = m_sort.addAction("За зростанням", lambda: self._set_sort_dir(True))
+        a_asc = m_sort.addAction(tr("За зростанням", "Ascending"), lambda: self._set_sort_dir(True))
         a_asc.setCheckable(True)
         a_asc.setChecked(self.sort_asc)
-        a_desc = m_sort.addAction("За спаданням", lambda: self._set_sort_dir(False))
+        a_desc = m_sort.addAction(tr("За спаданням", "Descending"), lambda: self._set_sort_dir(False))
         a_desc.setCheckable(True)
         a_desc.setChecked(not self.sort_asc)
         self.btn_sort.setMenu(m_sort)
 
         # Фільтр
         m_flt = QMenu(self)
-        for mk, mt in [("all", "Фото й відео"), ("photos", "Тільки фото"), ("videos", "Тільки відео")]:
+        for mk, mt in [("all", tr("Фото й відео", "Photos & Videos")), ("photos", tr("Тільки фото", "Photos Only")), ("videos", tr("Тільки відео", "Videos Only"))]:
             a = m_flt.addAction(mt, lambda v=mk: self._set_media_filter(v))
             a.setCheckable(True)
             a.setChecked(self.media_filter == mk)
         m_flt.addSeparator()
-        for tk, tt in [("all", "Усі"), ("tagged", "Тільки позначені"), ("untagged", "Тільки непозначені")]:
+        for tk, tt in [("all", tr("Усі", "All")), ("tagged", tr("Тільки позначені", "Tagged Only")), ("untagged", tr("Тільки непозначені", "Untagged Only"))]:
             a = m_flt.addAction(tt, lambda v=tk: self._set_tag_filter(v))
             a.setCheckable(True)
             a.setChecked(self.tag_filter == tk)
         m_flt.addSeparator()
         for r in range(0, 6):
-            txt = "Будь-який рейтинг" if r == 0 else ("★" * r + (" і вище" if r < 5 else ""))
+            txt = tr("Будь-який рейтинг", "Any Rating") if r == 0 else ("★" * r + (tr(" і вище", "+") if r < 5 else ""))
             a = m_flt.addAction(txt, lambda rv=r: self._set_min_rating(rv))
             a.setCheckable(True)
             a.setChecked(self.min_rating == r and self.exact_rating is None)
         m_flt.addSeparator()
-        for lk, lt, _ in COLOR_LABELS:
-            a = m_flt.addAction("Будь-яка мітка" if lk == "none" else lt, lambda lv=lk: self._set_label_filter(None if lv == "none" else lv))
+        for lk, _, _ in COLOR_LABELS:
+            a = m_flt.addAction(tr("Будь-яка мітка", "Any Label") if lk == "none" else label_title(lk), lambda lv=lk: self._set_label_filter(None if lv == "none" else lv))
             a.setCheckable(True)
             a.setChecked((self.label_filter is None and lk == "none") or self.label_filter == lk)
         m_flt.addSeparator()
-        m_flt.addAction("Скинути фільтри", self.reset_filters)
+        m_flt.addAction(tr("Скинути фільтри", "Reset Filters"), self.reset_filters)
         self.btn_filter.setMenu(m_flt)
+
+        # Слайдшоу
+        ss_menu = self._build_slideshow_menu()
+        self.btn_slideshow.setMenu(ss_menu)
+        self.hud_ss_int_btn.setMenu(self._build_slideshow_menu())
 
         # Поворот
         m_rot = QMenu(self)
-        m_rot.addAction("Повернути ліворуч 90° ([)", lambda: self.rotate_selected(-90))
-        m_rot.addAction("Повернути праворуч 90° (])", lambda: self.rotate_selected(90))
-        m_rot.addAction("Повернути на 180°", lambda: self.rotate_selected(180))
-        m_rot.addAction("Скинути поворот (0°)", self.reset_rotation_selected)
+        m_rot.addAction(tr("Повернути ліворуч 90° ([)", "Rotate Left 90° ([)"), lambda: self.rotate_selected(-90))
+        m_rot.addAction(tr("Повернути праворуч 90° (])", "Rotate Right 90° (])"), lambda: self.rotate_selected(90))
+        m_rot.addAction(tr("Повернути на 180°", "Rotate 180°"), lambda: self.rotate_selected(180))
+        m_rot.addAction(tr("Скинути поворот (0°)", "Reset Rotation (0°)"), self.reset_rotation_selected)
         m_rot.addSeparator()
-        m_rot.addAction("Автоповорот вибраних (Alt+R)", self.auto_orient_selected)
-        m_rot.addAction("Автоповорот усієї папки", self.auto_orient_folder)
+        m_rot.addAction(tr("Автоповорот вибраних (Alt+R)", "Auto-Orient Selected (Alt+R)"), self.auto_orient_selected)
+        m_rot.addAction(tr("Автоповорот усієї папки", "Auto-Orient Whole Folder"), self.auto_orient_folder)
         self.btn_rotate.setMenu(m_rot)
 
         # Дії (⋯)
         m_more = QMenu(self)
-        m_more.addAction("Вибрати всі позначені", self.select_tagged)
-        m_more.addAction("Копіювати позначені в папку…", lambda: self.transfer_dialog(move=False, tagged_only=True))
-        m_more.addAction("Перемістити позначені в папку…", lambda: self.transfer_dialog(move=True, tagged_only=True))
-        m_more.addAction("Нова папка з позначених…", lambda: self.new_folder_from_selection(tagged_only=True))
+        m_more.addAction(tr("Вибрати всі позначені", "Select All Tagged"), self.select_tagged)
+        m_more.addAction(tr("Копіювати позначені в папку…", "Copy Tagged to Folder…"), lambda: self.transfer_dialog(move=False, tagged_only=True))
+        m_more.addAction(tr("Перемістити позначені в папку…", "Move Tagged to Folder…"), lambda: self.transfer_dialog(move=True, tagged_only=True))
+        m_more.addAction(tr("Нова папка з позначених…", "New Folder from Tagged…"), lambda: self.new_folder_from_selection(tagged_only=True))
         m_more.addSeparator()
-        m_more.addAction("Копіювати у буфер (Ctrl+C)", self.copy_selected_to_clipboard)
-        m_more.addAction("Копіювати вибрані в папку…", lambda: self.transfer_dialog(move=False, tagged_only=False))
-        m_more.addAction("Перемістити вибрані в папку…", lambda: self.transfer_dialog(move=True, tagged_only=False))
-        m_more.addAction("Нова папка з вибраних…", lambda: self.new_folder_from_selection(tagged_only=False))
+        m_more.addAction(tr("Копіювати у буфер (Ctrl+C)", "Copy to Clipboard (Ctrl+C)"), self.copy_selected_to_clipboard)
+        m_more.addAction(tr("Копіювати вибрані в папку…", "Copy Selected to Folder…"), lambda: self.transfer_dialog(move=False, tagged_only=False))
+        m_more.addAction(tr("Перемістити вибрані в папку…", "Move Selected to Folder…"), lambda: self.transfer_dialog(move=True, tagged_only=False))
+        m_more.addAction(tr("Нова папка з вибраних…", "New Folder from Selected…"), lambda: self.new_folder_from_selection(tagged_only=False))
         m_more.addSeparator()
-        m_more.addAction("Експорт фото… (Ctrl+Shift+E)", self.open_export_dialog)
-        m_more.addAction("Метадані IPTC…", self.open_metadata_dialog)
+        m_more.addAction(tr("Експорт фото… (Ctrl+Shift+E)", "Export Photos… (Ctrl+Shift+E)"), self.open_export_dialog)
+        m_more.addAction(tr("Метадані IPTC…", "IPTC Metadata…"), self.open_metadata_dialog)
         m_more.addSeparator()
-        m_more.addAction("Вибрати всі (Ctrl+A)", lambda: self.grid.selectAll())
-        m_more.addAction("Інвертувати вибір", self.invert_selection)
-        m_more.addAction("Зняти всі позначки", self.clear_all_tags)
+        m_more.addAction(tr("Вибрати всі (Ctrl+A)", "Select All (Ctrl+A)"), lambda: self.grid.selectAll())
+        m_more.addAction(tr("Інвертувати вибір", "Invert Selection"), self.invert_selection)
+        m_more.addAction(tr("Зняти всі позначки", "Clear All Tags"), self.clear_all_tags)
         m_more.addSeparator()
-        m_more.addAction("Сертифікат і про програму…", self.open_certificate_dialog)
+        m_more.addAction(tr("Сертифікат і про програму…", "Certificate & About…"), self.open_certificate_dialog)
         self.btn_more.setMenu(m_more)
 
-        # Тема оформлення (кнопка #1 із трьох останніх)
+        # Тема оформлення
         m_theme = QMenu(self)
         for key, vals in THEMES.items():
-            title, card_hex = vals[0], vals[2]
-            act = m_theme.addAction(make_swatch_icon(card_hex, 14), title, lambda k=key: self._apply_theme(k))
+            card_hex = vals[2]
+            act = m_theme.addAction(make_swatch_icon(card_hex, 14), theme_title(key), lambda k=key: self._apply_theme(k))
             act.setCheckable(True)
             act.setChecked(self.theme_key == key)
         self.btn_theme.setMenu(m_theme)
 
-        # Поділитися (кнопка #2 із трьох останніх)
+        # Мова інтерфейсу
+        m_lang = QMenu(self)
+        for code, title in (("uk", "Українська"), ("en", "English")):
+            act = m_lang.addAction(title, lambda c=code: self._set_language(c))
+            act.setCheckable(True)
+            act.setChecked(self.lang == code)
+        self.btn_lang.setMenu(m_lang)
+
+        # Поділитися
         m_share = QMenu(self)
-        m_share.addAction("Копіювати вибрані файли у буфер (Ctrl+C)", self.copy_selected_to_clipboard)
-        m_share.addAction("Копіювати шлях до файлу", self._copy_selected_paths)
-        m_share.addAction("Експортувати JPEG для надсилання…", self.open_export_dialog)
+        m_share.addAction(tr("Копіювати вибрані файли у буфер (Ctrl+C)", "Copy Selected Files to Clipboard (Ctrl+C)"), self.copy_selected_to_clipboard)
+        m_share.addAction(tr("Копіювати шлях до файлу", "Copy File Path"), self._copy_selected_paths)
+        m_share.addAction(tr("Експортувати JPEG для надсилання…", "Export JPEG for Sharing…"), self.open_export_dialog)
         m_share.addSeparator()
-        m_share.addAction("Показати у Провіднику", self.reveal_in_explorer)
-        m_share.addAction("Сертифікат Windows і про програму…", self.open_certificate_dialog)
+        m_share.addAction(tr("Показати у Провіднику", "Show in Explorer"), self.reveal_in_explorer)
+        m_share.addAction(tr("Сертифікат Windows і про програму…", "Windows Certificate & About…"), self.open_certificate_dialog)
         self.btn_share.setMenu(m_share)
 
     def _build_editor_menu(self) -> None:
@@ -2643,7 +2853,7 @@ class PhotoSortWindow(QMainWindow):
             m.addAction(name, lambda ep=exe_path: self._open_in_editor(ep))
         if editors:
             m.addSeparator()
-        m.addAction("Вибрати програму…", self._choose_and_open_editor)
+        m.addAction(tr("Вибрати програму…", "Choose App…"), self._choose_and_open_editor)
         self.btn_inf_editor.setMenu(m)
 
     def _refresh_all_icons(self) -> None:
@@ -2662,11 +2872,17 @@ class PhotoSortWindow(QMainWindow):
         self.btn_filter.setIcon(make_icon("filter_fill" if self._filter_active() else "filter", ac if self._filter_active() else fg, 16))
         self.lbl_thumb_sm.setPixmap(make_icon("photo", muted, 11).pixmap(11, 11))
         self.lbl_thumb_lg.setPixmap(make_icon("photo", muted, 15).pixmap(15, 15))
+        self.btn_fullscreen.setIcon(make_icon("fullscreen_exit" if self.is_fullscreen else "fullscreen", fg, 16))
+        self.btn_slideshow.setIcon(make_icon("pause" if self.slideshow_active else "play", ac if self.slideshow_active else fg, 16))
         self.btn_rotate.setIcon(make_icon("rotate_right", fg, 16))
         self.btn_more.setIcon(make_icon("more", fg, 16))
         self.btn_theme.setIcon(make_icon("palette", fg, 16))
+        self.btn_lang.setIcon(make_icon("globe", fg, 16))
         self.btn_share.setIcon(make_icon("share", fg, 16))
         self.btn_info.setIcon(make_icon("sidebar_right", fg, 16))
+        self.btn_pv_fs.setIcon(make_icon("fullscreen_exit" if self.is_fullscreen else "fullscreen", "#141414", 14))
+        self.hud_fs_btn.setIcon(make_icon("fullscreen_exit" if self.is_fullscreen else "fullscreen", "#f2f3f5", 16))
+        self.hud_ss_btn.setIcon(make_icon("pause" if self.slideshow_active else "play", "#f2f3f5", 16))
         self.btn_sb_refresh.setIcon(make_icon("refresh", muted, 14))
         self.btn_info_rot_l.setIcon(make_icon("rotate_left", fg, 14))
         self.btn_info_rot_r.setIcon(make_icon("rotate_right", fg, 14))
@@ -2738,8 +2954,9 @@ class PhotoSortWindow(QMainWindow):
             QFrame#PreviewHUD {{ background: rgba(24,25,28,235); border: 1px solid rgba(255,255,255,36); border-radius: 12px; }}
             QToolButton#HudBtn {{ background: transparent; border: none; border-radius: 5px; padding: 3px; }}
             QToolButton#HudBtn:hover {{ background: rgba(255,255,255,42); }}
-            QPushButton#HudPill {{ background: rgba(255,255,255,46); border: none; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: 700; color: #ffffff; }}
-            QPushButton#HudPill:hover {{ background: {accent}; }}
+            QPushButton#HudPill, QToolButton#HudPillBtn {{ background: rgba(255,255,255,46); border: none; border-radius: 5px; padding: 3px 7px; font-size: 11px; font-weight: 700; color: #ffffff; }}
+            QPushButton#HudPill:hover, QToolButton#HudPillBtn:hover {{ background: {accent}; }}
+            QToolButton#HudPillBtn::menu-indicator {{ image: none; width: 0px; }}
             QToolButton#PvCloseBtn {{ background: rgba(240,240,242,225); border: none; border-radius: 14px; }}
             QToolButton#PvCloseBtn:hover {{ background: #ffffff; }}
             QProgressBar {{ background: {soft_bg}; border: none; border-radius: 5px; }}
@@ -2770,9 +2987,106 @@ class PhotoSortWindow(QMainWindow):
         self.info_scroll.setVisible(vis)
         self.btn_info.setChecked(vis)
 
+    def _set_language(self, lang: str) -> None:
+        if lang not in ("uk", "en"):
+            return
+        global CURRENT_LANG
+        self.lang = lang
+        CURRENT_LANG = lang
+        self.settings.setValue("language", lang)
+        self._retranslate_ui()
+
+    def _retranslate_ui(self) -> None:
+        self.btn_sidebar.setToolTip(tr("Диски й папки", "Drives & Folders"))
+        self.btn_open.setToolTip(tr("Відкрити папку (Ctrl+O)", "Open Folder (Ctrl+O)"))
+        self.btn_ingest.setToolTip(tr("Імпорт з карти пам'яті (Ctrl+Shift+I)", "Import from Memory Card (Ctrl+Shift+I)"))
+        self.btn_mode_grid.setToolTip(tr("Сітка", "Grid"))
+        self.btn_mode_preview.setToolTip(tr("Перегляд (Space / Enter)", "Preview (Space / Enter)"))
+        self.btn_mode_convert.setToolTip(tr("Конвертація / Експорт", "Convert / Export"))
+        self.btn_subfolders.setToolTip(tr("Включати підпапки", "Include Subfolders"))
+        self.btn_sort.setToolTip(tr("Сортування", "Sort"))
+        self.btn_star_filter.setToolTip(tr("Тільки фото з зірочками (за рейтингом)", "Only rated photos"))
+        self.btn_filter.setToolTip(tr("Фільтр", "Filter"))
+        self.btn_fullscreen.setToolTip(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.btn_slideshow.setToolTip(tr("Слайдшоу (S)", "Slideshow (S)"))
+        self.btn_rotate.setToolTip(tr("Поворот і автоповорот", "Rotate & Auto-Orient"))
+        self.btn_more.setToolTip(tr("Дії", "Actions"))
+        self.btn_theme.setToolTip(tr("Вибір теми оформлення", "Choose theme"))
+        self.btn_lang.setToolTip(tr("Мова / Language", "Language"))
+        self.btn_share.setToolTip(tr("Поділитися / Надіслати", "Share"))
+        self.btn_info.setToolTip(tr("Панель інформації (I)", "Inspector (I)"))
+        self.search_edit.setPlaceholderText(tr("Ім'я, ключові слова, камера", "Name, keywords, camera"))
+
+        self.btn_sb_open.setText(tr("Відкрити…", "Open…"))
+        self.btn_sb_refresh.setToolTip(tr("Оновити диски", "Refresh drives"))
+        self.btn_pv_fs.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") if self.is_fullscreen else tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.btn_pv_close.setToolTip(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
+        self.hud_tag_btn.setToolTip(tr("Позначити / зняти (T)", "Tag / Untag (T)"))
+        self.hud_ss_btn.setToolTip(tr("Зупинити слайдшоу (S)", "Stop slideshow (S)") if self.slideshow_active else tr("Запустити слайдшоу (S)", "Start slideshow (S)"))
+        self.hud_ss_int_btn.setText(f"{self.slideshow_interval_sec}{tr('с', 's')}")
+        self.hud_ss_int_btn.setToolTip(tr("Інтервал слайдшоу", "Slideshow interval"))
+        self.hud_fs_btn.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") if self.is_fullscreen else tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.hud_zoom_btn.setText(f"{int(round(self.zoom_view._zoom * 100))}%" if self.zoom_view._zoom > 1.03 else tr("Вмістити", "Fit"))
+
+        for key, btn in list(self.info_label_btns.items()):
+            btn.setToolTip(label_title(key))
+        for key, btn in self.hud_label_btns.items():
+            btn.setToolTip(label_title(key))
+
+        self.chk_tag.setText(tr("Позначено", "Tagged"))
+        self.lbl_eval.setText(tr("Оцінити фото", "Rate photo"))
+        self.lbl_rf.setText(tr("ПОКАЗАТИ ЗА РЕЙТИНГОМ", "FILTER BY RATING"))
+        self.btn_rf_all.setText(tr("Усі", "All"))
+        self.lbl_rot_sec.setText(tr("ПОВОРОТ", "ROTATION"))
+        self.btn_info_rot_l.setToolTip(tr("Повернути ліворуч 90° ([)", "Rotate left 90° ([)"))
+        self.btn_info_rot_r.setToolTip(tr("Повернути праворуч 90° (])", "Rotate right 90° (])"))
+        self.btn_info_auto_rot.setText(tr(" Автоповорот", " Auto-Orient"))
+        self.lbl_share_sec.setText(tr("ШВИДКЕ НАДСИЛАННЯ", "QUICK SHARE"))
+        self.btn_quick_share.setText(tr(" Поділитися / Копіювати…", " Share / Copy…"))
+        self.lbl_file_sec.setText(tr("ФАЙЛ", "FILE"))
+        self.lbl_exif_sec.setText(tr("ЗЙОМКА", "CAPTURE"))
+        self.lbl_iptc_sec.setText(tr("ОПИС (IPTC)", "DESCRIPTION (IPTC)"))
+        self.btn_edit_iptc.setText(tr("Редагувати…", "Edit…"))
+        self.btn_inf_export.setText(tr("Експорт…", "Export…"))
+        self.btn_inf_editor.setText(tr("Редактор", "Editor"))
+        self.btn_inf_explorer.setText(tr("Провідник", "Explorer"))
+
+        self.btn_sb_copy.setText(tr("Копіювати в…", "Copy to…"))
+        self.btn_sb_move.setText(tr("Перемістити в…", "Move to…"))
+        self.btn_sb_newfolder.setText(tr("Нова папка…", "New Folder…"))
+
+        self.conv_head.setText(tr("Конвертація та експорт фото", "Convert & Export Photos"))
+        self.conv_src_lbl.setText(tr("Джерело:", "Source:"))
+        idx_src = self.conv_src_combo.currentIndex()
+        self.conv_src_combo.clear()
+        self.conv_src_combo.addItems([tr("Вибрані фото", "Selected photos"), tr("Позначені фото", "Tagged photos"), tr("Усі видимі фото", "All visible photos")])
+        self.conv_src_combo.setCurrentIndex(max(0, idx_src))
+        self.conv_fmt_lbl.setText(tr("Формат:", "Format:"))
+        self.conv_size_lbl.setText(tr("Розмір (довга сторона):", "Size (long edge):"))
+        idx_sz = self.conv_size_combo.currentIndex()
+        self.conv_size_combo.clear()
+        self.conv_size_combo.addItems([tr("Оригінал", "Original"), "4000 px", "2560 px", "1920 px", "1280 px"])
+        self.conv_size_combo.setCurrentIndex(max(0, idx_sz))
+        self.conv_quality_lbl.setText(tr("Якість:", "Quality:"))
+        self.conv_go_btn.setText(tr("Обрати папку й експортувати…", "Choose Folder & Export…"))
+
+        self._update_slideshow_ui()
+        self._build_editor_menu()
+        self._refresh_all_icons()
+        self._populate_sidebar()
+        self._update_folder_header()
+        self._update_status_bar()
+        self._on_selection_changed()
+        self.grid.viewport().update()
+
     def set_tab(self, idx: int) -> None:
         if idx == 1 and not self.selected_media() and self.visible:
             self.grid.setCurrentRow(0)
+        if idx != 1:
+            if self.slideshow_active:
+                self.stop_slideshow(silent=True)
+            if self.is_fullscreen:
+                self.exit_fullscreen()
         self.stack.setCurrentIndex(idx)
         for i, b in enumerate((self.btn_mode_grid, self.btn_mode_preview, self.btn_mode_convert)):
             b.setChecked(i == idx)
@@ -2824,7 +3138,7 @@ class PhotoSortWindow(QMainWindow):
         fg = self._fg_hex()
         muted = self._muted_hex()
 
-        drives_root = QTreeWidgetItem(["ДИСКИ ТА НОСІЇ"])
+        drives_root = QTreeWidgetItem([tr("ДИСКИ ТА НОСІЇ", "DRIVES & VOLUMES")])
         drives_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
         drives_root.setFont(0, QFont("Segoe UI", 9, QFont.Weight.Bold))
         self.tree.addTopLevelItem(drives_root)
@@ -2835,7 +3149,7 @@ class PhotoSortWindow(QMainWindow):
                 if os.path.exists(rp):
                     try:
                         usage = shutil.disk_usage(rp)
-                        sub = f"{fmt_size(usage.free)} вільно з {fmt_size(usage.total)}"
+                        sub = tr(f"{fmt_size(usage.free)} вільно з {fmt_size(usage.total)}", f"{fmt_size(usage.free)} free of {fmt_size(usage.total)}")
                     except Exception:
                         sub = ""
                     ico_name, badge, col_hex = detect_drive_style(rp)
@@ -2843,7 +3157,7 @@ class PhotoSortWindow(QMainWindow):
                     node.setData(0, Qt.ItemDataRole.UserRole, rp)
                     node.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
                     drives_root.addChild(node)
-                    row_w = DriveRowWidget(ico_name, f"Диск {letter}:", badge, sub, col_hex, fg, muted)
+                    row_w = DriveRowWidget(ico_name, tr(f"Диск {letter}:", f"Drive {letter}:"), badge, sub, col_hex, fg, muted)
                     self.tree.setItemWidget(node, 0, row_w)
         else:
             ico_name, badge, col_hex = detect_drive_style("/")
@@ -2851,21 +3165,21 @@ class PhotoSortWindow(QMainWindow):
             node.setData(0, Qt.ItemDataRole.UserRole, "/")
             node.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
             drives_root.addChild(node)
-            self.tree.setItemWidget(node, 0, DriveRowWidget(ico_name, "Корінь /", badge, "", col_hex, fg, muted))
+            self.tree.setItemWidget(node, 0, DriveRowWidget(ico_name, tr("Корінь /", "Root /"), badge, "", col_hex, fg, muted))
         drives_root.setExpanded(True)
 
-        fav_root = QTreeWidgetItem(["ОБРАНЕ"])
+        fav_root = QTreeWidgetItem([tr("ОБРАНЕ", "FAVORITES")])
         fav_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
         fav_root.setFont(0, QFont("Segoe UI", 9, QFont.Weight.Bold))
         self.tree.addTopLevelItem(fav_root)
         home = Path.home()
         folder_col = "#c98a24" if THEMES[self.theme_key][7] else "#e6b34c"
         for title, ico_name, sub_path in [
-            ("Домівка", "home", home),
-            ("Зображення", "photo", home / "Pictures"),
-            ("Робочий стіл", "desktop", home / "Desktop"),
-            ("Завантаження", "downloads", home / "Downloads"),
-            ("Документи", "documents", home / "Documents"),
+            (tr("Домівка", "Home"), "home", home),
+            (tr("Зображення", "Pictures"), "photo", home / "Pictures"),
+            (tr("Робочий стіл", "Desktop"), "desktop", home / "Desktop"),
+            (tr("Завантаження", "Downloads"), "downloads", home / "Downloads"),
+            (tr("Документи", "Documents"), "documents", home / "Documents"),
         ]:
             if sub_path.exists():
                 n = self._add_folder_node(fav_root, title, str(sub_path), ico_name, folder_col)
@@ -2911,15 +3225,15 @@ class PhotoSortWindow(QMainWindow):
             return
         folder = Path(p)
         m = QMenu(self)
-        m.addAction("Відкрити папку", lambda: self.open_folder(folder))
-        m.addAction("Нова папка тут…", lambda: self._prompt_new_folder(folder))
+        m.addAction(tr("Відкрити папку", "Open Folder"), lambda: self.open_folder(folder))
+        m.addAction(tr("Нова папка тут…", "New Folder Here…"), lambda: self._prompt_new_folder(folder))
         tagged = self._tagged_items()
         if tagged:
             m.addSeparator()
-            m.addAction(f"Копіювати позначені сюди ({len(tagged)})", lambda: self._run_transfer([x.path for x in tagged], folder, False))
-            m.addAction(f"Перемістити позначені сюди ({len(tagged)})", lambda: self._run_transfer([x.path for x in tagged], folder, True))
+            m.addAction(tr(f"Копіювати позначені сюди ({len(tagged)})", f"Copy Tagged Here ({len(tagged)})"), lambda: self._run_transfer([x.path for x in tagged], folder, False))
+            m.addAction(tr(f"Перемістити позначені сюди ({len(tagged)})", f"Move Tagged Here ({len(tagged)})"), lambda: self._run_transfer([x.path for x in tagged], folder, True))
         m.addSeparator()
-        m.addAction("Показати у Провіднику", lambda: self._reveal_path(folder))
+        m.addAction(tr("Показати у Провіднику", "Show in Explorer"), lambda: self._reveal_path(folder))
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     # -----------------------------------------------------------------------
@@ -2933,11 +3247,11 @@ class PhotoSortWindow(QMainWindow):
             self.setWindowTitle(f"PhotoSort — {self.current_folder.name}")
         else:
             self.lbl_folder_title.setText("PhotoSort")
-            self.lbl_folder_path.setText("Оберіть папку або диск")
+            self.lbl_folder_path.setText(tr("Оберіть папку або диск", "Choose a folder or drive"))
             self.setWindowTitle(f"PhotoSort {APP_VERSION} — Windows {get_arch_label()}")
 
     def choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Виберіть папку з фотографіями або відео")
+        folder = QFileDialog.getExistingDirectory(self, tr("Виберіть папку з фотографіями або відео", "Select a folder with photos or videos"))
         if folder:
             self.open_folder(Path(folder))
 
@@ -3105,7 +3419,7 @@ class PhotoSortWindow(QMainWindow):
             hx = btn.property("hex")
             ring = "2px solid #ffffff" if cur_label == key else "1px solid rgba(255,255,255,64)"
             btn.setStyleSheet(f"background: {hx}; border-radius: 8px; border: {ring};")
-        self.lbl_color_name.setText(LABEL_TITLE_MAP.get(cur_label, "") if cur_label != "none" else "")
+        self.lbl_color_name.setText(label_title(cur_label) if cur_label != "none" else "")
 
     def _update_rating_filter_ui(self) -> None:
         self.btn_rf_all.setVisible(self._rating_only_active())
@@ -3121,9 +3435,12 @@ class PhotoSortWindow(QMainWindow):
     def _update_status_bar(self) -> None:
         vis_n = len(self.visible)
         tot_n = len(self.items)
-        self.lbl_files_count.setText(f"Файлів: {vis_n}" + (f" з {tot_n}" if vis_n != tot_n else ""))
+        self.lbl_files_count.setText(
+            tr(f"Файлів: {vis_n}", f"Files: {vis_n}")
+            + ((tr(f" з {tot_n}", f" of {tot_n}")) if vis_n != tot_n else "")
+        )
         sel_n = len(self.selected_media())
-        self.lbl_sel_count.setText(f"Вибрано: {sel_n}")
+        self.lbl_sel_count.setText(tr(f"Вибрано: {sel_n}", f"Selected: {sel_n}"))
         tag_n = len(self._tagged_items())
         show_tag_actions = tag_n > 0
         self.status_sep.setVisible(show_tag_actions)
@@ -3132,7 +3449,7 @@ class PhotoSortWindow(QMainWindow):
         self.btn_sb_move.setVisible(show_tag_actions)
         self.btn_sb_newfolder.setVisible(show_tag_actions)
         if show_tag_actions:
-            self.btn_sb_select_tagged.setText(f"Вибрати позначені ({tag_n})")
+            self.btn_sb_select_tagged.setText(tr(f"Вибрати позначені ({tag_n})", f"Select Tagged ({tag_n})"))
 
     def _clear_grid_layout(self, layout: QGridLayout) -> None:
         while layout.count():
@@ -3163,32 +3480,32 @@ class PhotoSortWindow(QMainWindow):
 
     def _populate_inspector_meta(self, it: MediaItem) -> None:
         m = it.meta
-        type_str = it.ext + (" (RAW)" if it.is_raw else (" (Відео)" if it.is_video else ""))
+        type_str = it.ext + (" (RAW)" if it.is_raw else (tr(" (Відео)", " (Video)") if it.is_video else ""))
         self._add_kv_rows(self.file_grid, [
-            ("Тип", type_str),
-            ("Розмір", fmt_size(it.size)),
-            ("Розміри", m.dimensions),
-            ("Поворот", f"{it.ann.rotation}°" if (not it.is_video and it.ann.rotation) else None),
-            ("Змінено", fmt_date(it.mtime)),
-            ("Папка", it.path.parent.name),
+            (tr("Тип", "Type"), type_str),
+            (tr("Розмір", "Size"), fmt_size(it.size)),
+            (tr("Розміри", "Dimensions"), m.dimensions),
+            (tr("Поворот", "Rotation"), f"{it.ann.rotation}°" if (not it.is_video and it.ann.rotation) else None),
+            (tr("Змінено", "Modified"), fmt_date(it.mtime)),
+            (tr("Папка", "Folder"), it.path.parent.name),
         ])
         exif_rows = [
-            ("Дата", m.capture_date),
-            ("Камера", m.camera),
-            ("Об'єктив", m.lens),
-            ("Витримка", m.shutter_text),
-            ("Діафрагма", f"f/{m.f_number:.1f}" if m.f_number else None),
+            (tr("Дата", "Date"), fmt_date(m.capture_ts) if m.capture_ts else m.capture_date),
+            (tr("Камера", "Camera"), m.camera),
+            (tr("Об'єктив", "Lens"), m.lens),
+            (tr("Витримка", "Shutter"), m.shutter_text),
+            (tr("Діафрагма", "Aperture"), f"f/{m.f_number:.1f}" if m.f_number else None),
             ("ISO", str(m.iso) if m.iso else None),
-            ("Фокусна", f"{m.focal_length:.0f} мм" if m.focal_length else None),
+            (tr("Фокусна", "Focal"), f"{m.focal_length:.0f} {tr('мм', 'mm')}" if m.focal_length else None),
         ]
         has_exif = any(v for _, v in exif_rows)
         self.lbl_exif_sec.setVisible(has_exif)
         self._add_kv_rows(self.exif_grid, exif_rows if has_exif else [])
         self._add_kv_rows(self.iptc_grid, [
-            ("Підпис", it.ann.caption or None),
-            ("Ключові слова", ", ".join(it.ann.keywords) if it.ann.keywords else None),
-            ("Автор", it.ann.creator or None),
-            ("Копірайт", it.ann.copyright or None),
+            (tr("Підпис", "Caption"), it.ann.caption or None),
+            (tr("Ключові слова", "Keywords"), ", ".join(it.ann.keywords) if it.ann.keywords else None),
+            (tr("Автор", "Creator"), it.ann.creator or None),
+            (tr("Копірайт", "Copyright"), it.ann.copyright or None),
         ])
         self.btn_info_rot_0.setVisible(not it.is_video and it.ann.rotation % 360 != 0)
         if self.stack.currentIndex() == 1:
@@ -3199,7 +3516,7 @@ class PhotoSortWindow(QMainWindow):
         self._update_status_bar()
         self._update_color_dots()
         if not sel:
-            self.info_title.setText("Немає вибраного файлу")
+            self.info_title.setText(tr("Немає вибраного файлу", "No file selected"))
             self.chk_tag.setChecked(False)
             for b in self.star_btns:
                 b.setIcon(QIcon(make_star_pixmap(False, 18, "#6c7380")))
@@ -3210,7 +3527,7 @@ class PhotoSortWindow(QMainWindow):
             self.btn_info_rot_0.setVisible(False)
             return
         if len(sel) > 1:
-            self.info_title.setText(f"Вибрано файлів: {len(sel)}")
+            self.info_title.setText(tr(f"Вибрано файлів: {len(sel)}", f"Selected files: {len(sel)}"))
             self.chk_tag.setChecked(all(x.ann.tagged for x in sel))
             for b in self.star_btns:
                 b.setIcon(QIcon(make_star_pixmap(False, 18, "#6c7380")))
@@ -3399,18 +3716,148 @@ class PhotoSortWindow(QMainWindow):
                 write_xmp(it.path, it.ann)
                 self.thumb_cache.pop(str(it.path), None)
                 changed += 1
-        self.status_msg.setText(f"Автоповорот перевірив {len(targets)} фото (оновлено: {changed})")
+        self.status_msg.setText(tr(f"Автоповорот перевірив {len(targets)} фото (оновлено: {changed})", f"Auto-orient checked {len(targets)} photos (updated: {changed})"))
         if changed:
             self.refresh_grid()
             if self.stack.currentIndex() == 1:
                 self._load_preview_current()
 
     # -----------------------------------------------------------------------
-    # Повноекранний перегляд
+    # Повноекранний перегляд та слайдшоу
     # -----------------------------------------------------------------------
 
     def toggle_preview(self) -> None:
         self.set_tab(0 if self.stack.currentIndex() == 1 else 1)
+
+    def _on_space(self) -> None:
+        if self.slideshow_active:
+            self.toggle_slideshow()
+        else:
+            self.toggle_preview()
+
+    def toggle_fullscreen(self) -> None:
+        if self.is_fullscreen:
+            self.exit_fullscreen()
+        else:
+            self.enter_fullscreen()
+
+    def enter_fullscreen(self) -> None:
+        if not self.visible:
+            return
+        if self.stack.currentIndex() != 1:
+            self.set_tab(1)
+        if not self.is_fullscreen:
+            self._saved_panels = (self.sidebar_panel.isVisible(), self.info_scroll.isVisible())
+        self.is_fullscreen = True
+        self.toolbar_frame.setVisible(False)
+        self.sidebar_panel.setVisible(False)
+        self.info_scroll.setVisible(False)
+        self.status_bar_frame.setVisible(False)
+        self.showFullScreen()
+        self._refresh_all_icons()
+        self.btn_pv_fs.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)"))
+        self.hud_fs_btn.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)"))
+        QTimer.singleShot(20, self.zoom_view.fit_to_view)
+
+    def exit_fullscreen(self) -> None:
+        if self.slideshow_active:
+            self.stop_slideshow(silent=True)
+        self.is_fullscreen = False
+        self.showNormal()
+        self.toolbar_frame.setVisible(True)
+        self.status_bar_frame.setVisible(True)
+        sb_vis, inf_vis = self._saved_panels
+        self.sidebar_panel.setVisible(sb_vis)
+        self.info_scroll.setVisible(inf_vis)
+        self.btn_sidebar.setChecked(sb_vis)
+        self.btn_info.setChecked(inf_vis)
+        self._refresh_all_icons()
+        self.btn_pv_fs.setToolTip(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        self.hud_fs_btn.setToolTip(tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
+        QTimer.singleShot(20, self.zoom_view.fit_to_view)
+
+    def _update_slideshow_ui(self) -> None:
+        self.hud_ss_int_btn.setText(f"{self.slideshow_interval_sec}{tr('с', 's')}")
+        if self.slideshow_active:
+            self.pv_slideshow_badge.setText(f"▶ {tr('Слайдшоу', 'Slideshow')} · {self.slideshow_interval_sec}{tr('с', 's')}")
+            self.pv_slideshow_badge.setVisible(True)
+            self.hud_ss_btn.setToolTip(tr("Зупинити слайдшоу (S)", "Stop slideshow (S)"))
+        else:
+            self.pv_slideshow_badge.setVisible(False)
+            self.hud_ss_btn.setToolTip(tr("Запустити слайдшоу (S)", "Start slideshow (S)"))
+        self.btn_slideshow.setIcon(make_icon("pause" if self.slideshow_active else "play", self._accent_hex() if self.slideshow_active else self._fg_hex(), 16))
+        self.hud_ss_btn.setIcon(make_icon("pause" if self.slideshow_active else "play", "#f2f3f5", 16))
+        self.btn_slideshow.setMenu(self._build_slideshow_menu())
+        self.hud_ss_int_btn.setMenu(self._build_slideshow_menu())
+
+    def start_slideshow(self, enter_fullscreen: bool = False) -> None:
+        if not self.visible:
+            self.status_msg.setText(tr("Немає фото для слайдшоу", "No photos for slideshow"))
+            return
+        if not self.selected_media():
+            self.grid.setCurrentRow(0)
+            self.grid.item(0).setSelected(True)
+        if enter_fullscreen:
+            self.enter_fullscreen()
+        elif self.stack.currentIndex() != 1:
+            self.set_tab(1)
+        self.slideshow_active = True
+        self.slideshow_timer.start(self.slideshow_interval_sec * 1000)
+        self._update_slideshow_ui()
+        self.status_msg.setText(tr(f"Слайдшоу запущено ({self.slideshow_interval_sec} с)", f"Slideshow started ({self.slideshow_interval_sec}s)"))
+
+    def stop_slideshow(self, silent: bool = False) -> None:
+        self.slideshow_timer.stop()
+        was = self.slideshow_active
+        self.slideshow_active = False
+        self._update_slideshow_ui()
+        if was and not silent:
+            self.status_msg.setText(tr("Слайдшоу зупинено", "Slideshow stopped"))
+
+    def toggle_slideshow(self) -> None:
+        if self.slideshow_active:
+            self.stop_slideshow(silent=False)
+        else:
+            self.start_slideshow(enter_fullscreen=False)
+
+    def _set_slideshow_interval(self, sec: int) -> None:
+        self.slideshow_interval_sec = max(1, min(60, sec))
+        self.settings.setValue("slideshowInterval", self.slideshow_interval_sec)
+        if self.slideshow_active:
+            self.slideshow_timer.start(self.slideshow_interval_sec * 1000)
+        self._update_slideshow_ui()
+
+    def _toggle_slideshow_loop(self) -> None:
+        self.slideshow_loop = not self.slideshow_loop
+        self.settings.setValue("slideshowLoop", self.slideshow_loop)
+        self._update_slideshow_ui()
+
+    def _slideshow_tick(self) -> None:
+        if not self.visible:
+            self.stop_slideshow(silent=True)
+            return
+        row = self.grid.currentRow()
+        if row < 0:
+            row = 0
+        nxt = -1
+        for offset in range(1, len(self.visible) + 1):
+            cand = row + offset
+            if cand >= len(self.visible):
+                if not self.slideshow_loop:
+                    self.stop_slideshow(silent=True)
+                    self.status_msg.setText(tr("Слайдшоу завершено", "Slideshow finished"))
+                    return
+                cand = cand % len(self.visible)
+            if not self.visible[cand].is_video:
+                nxt = cand
+                break
+        if nxt < 0:
+            self.stop_slideshow(silent=True)
+            return
+        self.grid.clearSelection()
+        self.grid.setCurrentRow(nxt)
+        self.grid.item(nxt).setSelected(True)
+        self._load_preview_current()
 
     def toggle_zoom_preview(self) -> None:
         if self.stack.currentIndex() != 1:
@@ -3421,6 +3868,12 @@ class PhotoSortWindow(QMainWindow):
             self.zoom_view.set_zoom(2.5)
 
     def _on_escape(self) -> None:
+        if self.slideshow_active:
+            self.stop_slideshow(silent=False)
+            return
+        if self.is_fullscreen:
+            self.exit_fullscreen()
+            return
         if self.stack.currentIndex() == 1:
             if self.zoom_view._zoom > 1.05:
                 self.zoom_view.fit_to_view()
@@ -3438,6 +3891,8 @@ class PhotoSortWindow(QMainWindow):
         self.grid.setCurrentRow(nxt)
         self.grid.item(nxt).setSelected(True)
         self._load_preview_current()
+        if self.slideshow_active:
+            self.slideshow_timer.start(self.slideshow_interval_sec * 1000)
 
     def _load_preview_current(self) -> None:
         sel = self.selected_media()
@@ -3459,7 +3914,7 @@ class PhotoSortWindow(QMainWindow):
         self._populate_inspector_meta(it)
 
     def _on_zoom_changed(self, z: float) -> None:
-        self.hud_zoom_btn.setText(f"{int(round(z * 100))}%" if z > 1.03 else "Вмістити")
+        self.hud_zoom_btn.setText(f"{int(round(z * 100))}%" if z > 1.03 else tr("Вмістити", "Fit"))
 
     # -----------------------------------------------------------------------
     # Контекстні меню, редактори, поділитися, метадані
@@ -3478,35 +3933,38 @@ class PhotoSortWindow(QMainWindow):
         menu = QMenu(self)
         tagged = self._tagged_items()
         if tagged:
-            menu.addAction(f"Вибрати всі позначені ({len(tagged)})", self.select_tagged)
-            menu.addAction(f"Копіювати позначені в папку… ({len(tagged)})", lambda: self.transfer_dialog(move=False, tagged_only=True))
-            menu.addAction(f"Перемістити позначені в папку… ({len(tagged)})", lambda: self.transfer_dialog(move=True, tagged_only=True))
+            menu.addAction(tr(f"Вибрати всі позначені ({len(tagged)})", f"Select All Tagged ({len(tagged)})"), self.select_tagged)
+            menu.addAction(tr(f"Копіювати позначені в папку… ({len(tagged)})", f"Copy Tagged to Folder… ({len(tagged)})"), lambda: self.transfer_dialog(move=False, tagged_only=True))
+            menu.addAction(tr(f"Перемістити позначені в папку… ({len(tagged)})", f"Move Tagged to Folder… ({len(tagged)})"), lambda: self.transfer_dialog(move=True, tagged_only=True))
             menu.addSeparator()
-        m_rate = menu.addMenu("Вибрати за рейтингом")
-        m_rate.addAction(f"Усі з зірочками ({len(self._rated_items())})", lambda: self.show_only_rating(None))
+        m_rate = menu.addMenu(tr("Вибрати за рейтингом", "Select by Rating"))
+        m_rate.addAction(tr(f"Усі з зірочками ({len(self._rated_items())})", f"All Rated ({len(self._rated_items())})"), lambda: self.show_only_rating(None))
         for r in range(5, 0, -1):
             cnt = len(self._rated_items(exact=r))
             m_rate.addAction(f"{'★' * r} ({cnt})", lambda rating=r: self.show_only_rating(rating))
         if self._rating_only_active():
             m_rate.addSeparator()
-            m_rate.addAction("Показати всі файли", self.reset_filters)
+            m_rate.addAction(tr("Показати всі файли", "Show All Files"), self.reset_filters)
         menu.addSeparator()
-        menu.addAction("Копіювати у буфер (Ctrl+C)", self.copy_selected_to_clipboard)
-        menu.addAction("Копіювати вибрані в папку…", lambda: self.transfer_dialog(move=False, tagged_only=False))
-        menu.addAction("Перемістити вибрані в папку…", lambda: self.transfer_dialog(move=True, tagged_only=False))
-        menu.addAction("Нова папка з вибраних…", lambda: self.new_folder_from_selection(tagged_only=False))
-        menu.addAction("Експортувати фото…", self.open_export_dialog)
+        menu.addAction(tr("Перегляд на повний екран (F)", "Fullscreen Preview (F)"), self.enter_fullscreen)
+        menu.addAction(tr("Запустити слайдшоу (S)", "Start Slideshow (S)"), lambda: self.start_slideshow(enter_fullscreen=True))
         menu.addSeparator()
-        m_label = menu.addMenu("Кольорова мітка")
-        for key, title, _ in COLOR_LABELS:
-            m_label.addAction(title, lambda k=key: self.set_label_selected(k))
-        menu.addAction("Повернути ліворуч 90° ([)", lambda: self.rotate_selected(-90))
-        menu.addAction("Повернути праворуч 90° (])", lambda: self.rotate_selected(90))
-        menu.addAction("Позначити / зняти позначку (T)", self.toggle_tag_selected)
-        menu.addAction("Метадані IPTC…", self.open_metadata_dialog)
+        menu.addAction(tr("Копіювати у буфер (Ctrl+C)", "Copy to Clipboard (Ctrl+C)"), self.copy_selected_to_clipboard)
+        menu.addAction(tr("Копіювати вибрані в папку…", "Copy Selected to Folder…"), lambda: self.transfer_dialog(move=False, tagged_only=False))
+        menu.addAction(tr("Перемістити вибрані в папку…", "Move Selected to Folder…"), lambda: self.transfer_dialog(move=True, tagged_only=False))
+        menu.addAction(tr("Нова папка з вибраних…", "New Folder from Selected…"), lambda: self.new_folder_from_selection(tagged_only=False))
+        menu.addAction(tr("Експортувати фото…", "Export Photos…"), self.open_export_dialog)
         menu.addSeparator()
-        menu.addAction("Показати у Провіднику", self.reveal_in_explorer)
-        menu.addAction("Перемістити у Кошик", self.trash_selected)
+        m_label = menu.addMenu(tr("Кольорова мітка", "Color Label"))
+        for key, _, _ in COLOR_LABELS:
+            m_label.addAction(label_title(key), lambda k=key: self.set_label_selected(k))
+        menu.addAction(tr("Повернути ліворуч 90° ([)", "Rotate Left 90° ([)"), lambda: self.rotate_selected(-90))
+        menu.addAction(tr("Повернути праворуч 90° (])", "Rotate Right 90° (])"), lambda: self.rotate_selected(90))
+        menu.addAction(tr("Позначити / зняти позначку (T)", "Tag / Untag (T)"), self.toggle_tag_selected)
+        menu.addAction(tr("Метадані IPTC…", "IPTC Metadata…"), self.open_metadata_dialog)
+        menu.addSeparator()
+        menu.addAction(tr("Показати у Провіднику", "Show in Explorer"), self.reveal_in_explorer)
+        menu.addAction(tr("Перемістити у Кошик", "Move to Trash"), self.trash_selected)
         menu.exec(global_pos)
 
     def copy_selected_to_clipboard(self) -> None:
@@ -3516,14 +3974,14 @@ class PhotoSortWindow(QMainWindow):
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(it.path)) for it in sel])
         QApplication.clipboard().setMimeData(mime)
-        self.status_msg.setText(f"Скопійовано у буфер обміну: {len(sel)}")
+        self.status_msg.setText(tr(f"Скопійовано у буфер обміну: {len(sel)}", f"Copied to clipboard: {len(sel)}"))
 
     def _copy_selected_paths(self) -> None:
         sel = self.selected_media()
         if not sel:
             return
         QApplication.clipboard().setText("\n".join(str(it.path) for it in sel))
-        self.status_msg.setText(f"Шлях скопійовано: {len(sel)}")
+        self.status_msg.setText(tr(f"Шлях скопійовано: {len(sel)}", f"Path copied: {len(sel)}"))
 
     def _share_selected_quick(self) -> None:
         sel = self.selected_media()
@@ -3532,9 +3990,13 @@ class PhotoSortWindow(QMainWindow):
         self.copy_selected_to_clipboard()
         QMessageBox.information(
             self,
-            "Швидке надсилання",
-            f"Файли ({len(sel)}) скопійовано в буфер обміну!\n"
-            "Тепер просто натисніть Ctrl+V у Telegram, Viber, WhatsApp або пошті."
+            tr("Швидке надсилання", "Quick Share"),
+            tr(
+                f"Файли ({len(sel)}) скопійовано в буфер обміну!\n"
+                "Тепер просто натисніть Ctrl+V у Telegram, Viber, WhatsApp або пошті.",
+                f"Copied {len(sel)} file(s) to the clipboard!\n"
+                "Press Ctrl+V in Telegram, Viber, WhatsApp, or email.",
+            ),
         )
 
     def _open_in_editor(self, exe_path: str) -> None:
@@ -3722,13 +4184,13 @@ class PhotoSortWindow(QMainWindow):
         else:
             src_items = [x for x in self.visible if not x.is_video]
         if not src_items:
-            QMessageBox.information(self, "Експорт", "Немає фото для експорту.")
+            QMessageBox.information(self, tr("Експорт", "Export"), tr("Немає фото для експорту.", "No photos to export."))
             return
-        dest = QFileDialog.getExistingDirectory(self, "Оберіть папку для збереження експорту")
+        dest = QFileDialog.getExistingDirectory(self, tr("Оберіть папку для збереження експорту", "Choose destination folder for export"))
         if not dest:
             return
         sz_txt = self.conv_size_combo.currentText()
-        max_px = None if sz_txt == "Оригінал" else int(sz_txt.split()[0])
+        max_px = None if self.conv_size_combo.currentIndex() == 0 else int(sz_txt.split()[0])
         self._start_export(src_items, Path(dest), self.conv_fmt_combo.currentText(), max_px, self.conv_quality_spin.value())
 
     def open_export_dialog(self) -> None:
@@ -3736,12 +4198,12 @@ class PhotoSortWindow(QMainWindow):
         if not sel:
             sel = [x for x in self.visible if not x.is_video]
         if not sel:
-            QMessageBox.information(self, "Експорт", "Немає фото для експорту.")
+            QMessageBox.information(self, tr("Експорт", "Export"), tr("Немає фото для експорту.", "No photos to export."))
             return
         dlg = ExportDialog(len(sel), self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        dest = QFileDialog.getExistingDirectory(self, "Оберіть папку для збереження експорту")
+        dest = QFileDialog.getExistingDirectory(self, tr("Оберіть папку для збереження експорту", "Choose destination folder for export"))
         if not dest:
             return
         self._start_export(sel, Path(dest), dlg.fmt_combo.currentText(), dlg.selected_max_px(), dlg.quality_spin.value())
@@ -3765,7 +4227,7 @@ class PhotoSortWindow(QMainWindow):
         self.busy = False
         self.progress_bar.setVisible(False)
         self.progress_pct.setVisible(False)
-        self.status_msg.setText(f"Готово: {ok} з {total} → {dest_name}" + (f" (помилок: {failed})" if failed else ""))
+        self.status_msg.setText(tr(f"Готово: {ok} з {total} → {dest_name}", f"Done: {ok} of {total} → {dest_name}") + (tr(f" (помилок: {failed})", f" (failed: {failed})") if failed else ""))
         if self.current_folder:
             self.open_folder(self.current_folder)
 
@@ -3790,7 +4252,7 @@ class PhotoSortWindow(QMainWindow):
         sel = self.selected_media()
         if not sel:
             return
-        reply = QMessageBox.question(self, "У Кошик", f"Перемістити {len(sel)} файлів у Кошик?")
+        reply = QMessageBox.question(self, tr("У Кошик", "Move to Trash"), tr(f"Перемістити {len(sel)} файлів у Кошик?", f"Move {len(sel)} file(s) to Trash?"))
         if reply != QMessageBox.StandardButton.Yes:
             return
         for it in sel:

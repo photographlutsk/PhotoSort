@@ -6,17 +6,14 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build app, DMG and PKG
+      - name: Build 3 macOS apps & DMG installers (arm64, x86_64, Universal)
         run: |
           chmod +x build.sh
-          sed -i '' 's/^open "\$OUT"$//' build.sh
           ./build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: PhotoSort-installers
-          path: |
-            build/*.dmg
-            build/*.pkg
+          name: PhotoSort-macOS-Installers
+          path: dist/*.dmg

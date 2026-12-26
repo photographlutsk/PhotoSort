@@ -119,7 +119,7 @@ enum XMPStore {
 
         guard let data = CGImageMetadataCreateXMPData(meta, nil) else {
             throw NSError(domain: "PhotoSort", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Не вдалося створити XMP"])
+                          userInfo: [NSLocalizedDescriptionKey: tr("Не вдалося створити XMP", "Failed to create XMP")])
         }
         try (data as Data).write(to: side, options: .atomic)
     }

@@ -10,8 +10,8 @@ enum ShareSendMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .photoJPEG: return "Фото (JPEG)"
-        case .documentOriginal: return "Документ (RAW)"
+        case .photoJPEG: return tr("Фото (JPEG)", "Photo (JPEG)")
+        case .documentOriginal: return tr("Документ (RAW)", "Document (RAW)")
         }
     }
 }
@@ -21,7 +21,7 @@ private enum BrandIconCache {
 }
 
 extension SocialTarget {
-    var displaySubtitle: String { "AirDrop, Повідомлення, Пошта…" }
+    var displaySubtitle: String { tr("AirDrop, Повідомлення, Пошта…", "AirDrop, Messages, Mail…") }
 
     func brandIcon(size: CGFloat = 20) -> NSImage {
         let key = "\(rawValue)_\(Int(size))" as NSString
@@ -47,12 +47,12 @@ extension SocialTarget {
     }
 
     func smartShare(items: [PhotoItem], mode: ShareSendMode, lib: Library) {
-        guard !items.isEmpty else { lib.flash("Немає файлів для надсилання"); return }
+        guard !items.isEmpty else { lib.flash(tr("Немає файлів для надсилання", "No files to share")); return }
         let needsConvert = mode == .photoJPEG && items.contains { (!$0.isVideo && $0.isRaw) || (!$0.isVideo && $0.ann.rotation != 0) }
         let jobs = items.map { ($0.url, $0.isRaw, $0.isVideo, $0.ann) }
 
         if needsConvert {
-            lib.loadingText = "Підготовка JPEG…"
+            lib.loadingText = tr("Підготовка JPEG…", "Preparing JPEG…")
         }
 
         Task { @MainActor in
@@ -65,7 +65,7 @@ extension SocialTarget {
             } else {
                 preparedURLs = jobs.map(\.0)
             }
-            guard !preparedURLs.isEmpty else { lib.flash("Не вдалося підготувати файли"); return }
+            guard !preparedURLs.isEmpty else { lib.flash(tr("Не вдалося підготувати файли", "Failed to prepare files")); return }
             self.deliver(preparedURLs: preparedURLs)
         }
     }
@@ -145,24 +145,24 @@ struct SharePopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Поділитися").font(.headline)
+            Text(tr("Поділитися", "Share")).font(.headline)
 
             if lib.taggedCount > 0 {
                 Picker("", selection: $useTagged) {
-                    Text("Вибрані (\(lib.targetItems.count))").tag(false)
-                    Text("Позначені (\(lib.taggedCount))").tag(true)
+                    Text(tr("Вибрані (\(lib.targetItems.count))", "Selected (\(lib.targetItems.count))")).tag(false)
+                    Text(tr("Позначені (\(lib.taggedCount))", "Tagged (\(lib.taggedCount))")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
             } else {
-                Text("Вибрано файлів: \(activeItems.count)")
+                Text(tr("Вибрано файлів: \(activeItems.count)", "Selected files: \(activeItems.count)"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             if hasRaw {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("ФОРМАТ ДЛЯ RAW").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(tr("ФОРМАТ ДЛЯ RAW", "RAW FORMAT")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Picker("", selection: $sendMode) {
                         ForEach(ShareSendMode.allCases) { m in
                             Text(m.title).tag(m)
@@ -171,8 +171,8 @@ struct SharePopoverView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     Text(sendMode == .photoJPEG
-                         ? "RAW автоматично конвертується у JPEG перед надсиланням."
-                         : "Оригінал RAW передається без стиснення як документ.")
+                         ? tr("RAW автоматично конвертується у JPEG перед надсиланням.", "RAW is automatically converted to JPEG before sharing.")
+                         : tr("Оригінал RAW передається без стиснення як документ.", "Original RAW is shared uncompressed as a document."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -195,7 +195,7 @@ struct SharePopoverView: View {
                                 .interpolation(.high)
                                 .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(target == .system ? "Обрати отримувача / AirDrop…" : target.title)
+                                Text(target == .system ? tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…") : target.title)
                                     .font(.callout.weight(.medium))
                                     .foregroundStyle(.primary)
                                 Text(target.displaySubtitle)
@@ -227,17 +227,16 @@ struct SharePopoverView: View {
 struct SocialShareRow: View {
     @EnvironmentObject var lib: Library
     let items: [PhotoItem]
-    var iconSize: CGFloat = 24
 
     var body: some View {
         HStack(spacing: 8) {
             Button {
                 SocialTarget.system.smartShare(items: items, mode: .photoJPEG, lib: lib)
             } label: {
-                Label("Поділитися / AirDrop…", systemImage: "square.and.arrow.up")
+                Label(tr("Поділитися / AirDrop…", "Share / AirDrop…"), systemImage: "square.and.arrow.up")
             }
             .controlSize(.small)
-            .help("Надіслати через AirDrop, Повідомлення, Пошту… (RAW автоматично → JPEG)")
+            .help(tr("Надіслати через AirDrop, Повідомлення, Пошту… (RAW автоматично → JPEG)", "Share via AirDrop, Messages, Mail… (RAW auto → JPEG)"))
         }
     }
 }

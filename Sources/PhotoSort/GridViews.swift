@@ -61,7 +61,7 @@ struct ThumbnailCell: View {
                         HStack {
                             HStack(spacing: 3) {
                                 Image(systemName: "play.fill").font(.system(size: 8))
-                                Text(item.meta?.durationText ?? "ВІДЕО").font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                Text(item.meta?.durationText ?? tr("ВІДЕО", "VIDEO")).font(.system(size: 9, weight: .semibold, design: .monospaced))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5).padding(.vertical, 2)
@@ -134,13 +134,13 @@ struct PhotoContextMenu: View {
         let targets = lib.contextTargets(item)
         let hasPhotos = targets.contains { !$0.isVideo }
         if lib.taggedCount > 0 {
-            Button("Вибрати всі позначені (\(lib.taggedCount))") { lib.selectTagged() }
-            Button("Копіювати позначені в папку… (\(lib.taggedCount))") { lib.transfer(taggedOnly: true, move: false) }
-            Button("Перемістити позначені в папку… (\(lib.taggedCount))") { lib.transfer(taggedOnly: true, move: true) }
+            Button(tr("Вибрати всі позначені (\(lib.taggedCount))", "Select All Tagged (\(lib.taggedCount))")) { lib.selectTagged() }
+            Button(tr("Копіювати позначені в папку… (\(lib.taggedCount))", "Copy Tagged to Folder… (\(lib.taggedCount))")) { lib.transfer(taggedOnly: true, move: false) }
+            Button(tr("Перемістити позначені в папку… (\(lib.taggedCount))", "Move Tagged to Folder… (\(lib.taggedCount))")) { lib.transfer(taggedOnly: true, move: true) }
             Divider()
         }
-        Menu("Вибрати за рейтингом") {
-            Button("Усі з зірочками (\(lib.ratedCount))") { lib.selectByRating(nil) }
+        Menu(tr("Вибрати за рейтингом", "Select by Rating")) {
+            Button(tr("Усі з зірочками (\(lib.ratedCount))", "All Rated (\(lib.ratedCount))")) { lib.selectByRating(nil) }
                 .disabled(lib.ratedCount == 0)
             Divider()
             ForEach((1...5).reversed(), id: \.self) { r in
@@ -150,62 +150,64 @@ struct PhotoContextMenu: View {
             }
             if lib.ratedCount > 0 {
                 Divider()
-                Button("Перемістити з рейтингом в папку… (\(lib.ratedCount))") { lib.transferRated(move: true) }
-                Button("Копіювати з рейтингом в папку… (\(lib.ratedCount))") { lib.transferRated(move: false) }
+                Button(tr("Перемістити з рейтингом в папку… (\(lib.ratedCount))", "Move Rated to Folder… (\(lib.ratedCount))")) { lib.transferRated(move: true) }
+                Button(tr("Копіювати з рейтингом в папку… (\(lib.ratedCount))", "Copy Rated to Folder… (\(lib.ratedCount))")) { lib.transferRated(move: false) }
             }
             if lib.ratingOnlyActive {
                 Divider()
-                Button("Показати всі файли") { lib.resetFilters() }
+                Button(tr("Показати всі файли", "Show All Files")) { lib.resetFilters() }
             }
         }
         Divider()
-        Button(targets.count > 1 ? "Копіювати у буфер (\(targets.count))    ⌘C" : "Копіювати у буфер    ⌘C") { lib.copyToClipboard(targets) }
-        Button("Копіювати вибрані в папку…") { lib.selection = Set(targets.map(\.id)); lib.transfer(taggedOnly: false, move: false) }
-        Button("Перемістити вибрані в папку…") { lib.selection = Set(targets.map(\.id)); lib.transfer(taggedOnly: false, move: true) }
-        Button("Нова папка з вибраних…") { lib.promptNewFolder(inside: lib.folderURL ?? item.url.deletingLastPathComponent(), offerTransferFrom: targets) }
+        Button(targets.count > 1 ? tr("Копіювати у буфер (\(targets.count))    ⌘C", "Copy to Clipboard (\(targets.count))    ⌘C") : tr("Копіювати у буфер    ⌘C", "Copy to Clipboard    ⌘C")) { lib.copyToClipboard(targets) }
+        Button(tr("Копіювати вибрані в папку…", "Copy Selected to Folder…")) { lib.selection = Set(targets.map(\.id)); lib.transfer(taggedOnly: false, move: false) }
+        Button(tr("Перемістити вибрані в папку…", "Move Selected to Folder…")) { lib.selection = Set(targets.map(\.id)); lib.transfer(taggedOnly: false, move: true) }
+        Button(tr("Нова папка з вибраних…", "New Folder from Selected…")) { lib.promptNewFolder(inside: lib.folderURL ?? item.url.deletingLastPathComponent(), offerTransferFrom: targets) }
         if hasPhotos {
-            Button("Експортувати фото…    ⇧⌘E") { lib.selection = Set(targets.map(\.id)); lib.showExport = true }
+            Button(tr("Експортувати фото…    ⇧⌘E", "Export Photos…    ⇧⌘E")) { lib.selection = Set(targets.map(\.id)); lib.showExport = true }
         }
         Divider()
         if hasPhotos {
-            Menu("Поворот") {
-                Button("Повернути ліворуч 90°    [") { lib.rotate(by: -90, for: targets) }
-                Button("Повернути праворуч 90°    ]") { lib.rotate(by: 90, for: targets) }
-                Button("Повернути на 180°") { lib.rotate(by: 180, for: targets) }
+            Menu(tr("Поворот", "Rotate")) {
+                Button(tr("Повернути ліворуч 90°    [", "Rotate Left 90°    [")) { lib.rotate(by: -90, for: targets) }
+                Button(tr("Повернути праворуч 90°    ]", "Rotate Right 90°    ]")) { lib.rotate(by: 90, for: targets) }
+                Button(tr("Повернути на 180°", "Rotate 180°")) { lib.rotate(by: 180, for: targets) }
                 Divider()
-                Button("Автоповорот (аналіз)    ⌥R") { lib.autoOrient(targets: targets) }
-                Button("Скинути поворот (0°)") { lib.resetRotation(for: targets) }
+                Button(tr("Автоповорот (аналіз)    ⌥R", "Auto-Orient (Analyze)    ⌥R")) { lib.autoOrient(targets: targets) }
+                Button(tr("Скинути поворот (0°)", "Reset Rotation (0°)")) { lib.resetRotation(for: targets) }
             }
         }
-        Button(targets.count > 1 ? "Позначити / зняти (\(targets.count))" : "Позначити / зняти позначку") { lib.toggleTag(for: targets) }
-        Menu("Поставити рейтинг") { ForEach(0...5, id: \.self) { r in Button(r == 0 ? "Без рейтингу" : String(repeating: "★", count: r)) { lib.setRating(r, for: targets) } } }
-        Menu("Кольорова мітка") { ForEach(ColorLabel.allCases) { l in Button(l.title) { lib.setLabel(l, for: targets) } } }
-        Button("Метадані…") { lib.metadataTargets = targets }
-        if lib.taggedCount > 0 { Button("Зняти всі позначки (\(lib.taggedCount))") { lib.clearAllTags() } }
+        Button(targets.count > 1 ? tr("Позначити / зняти (\(targets.count))", "Tag / Untag (\(targets.count))") : tr("Позначити / зняти позначку", "Tag / Untag")) { lib.toggleTag(for: targets) }
+        Menu(tr("Поставити рейтинг", "Set Rating")) { ForEach(0...5, id: \.self) { r in Button(r == 0 ? tr("Без рейтингу", "No Rating") : String(repeating: "★", count: r)) { lib.setRating(r, for: targets) } } }
+        Menu(tr("Кольорова мітка", "Color Label")) { ForEach(ColorLabel.allCases) { l in Button(l.title) { lib.setLabel(l, for: targets) } } }
+        Button(tr("Метадані…", "Metadata…")) { lib.metadataTargets = targets }
+        if lib.taggedCount > 0 { Button(tr("Зняти всі позначки (\(lib.taggedCount))", "Clear All Tags (\(lib.taggedCount))")) { lib.clearAllTags() } }
         Divider()
-        Menu("Надіслати") {
+        Menu(tr("Надіслати", "Share")) {
             ForEach(SocialTarget.allCases) { s in
-                Button(s == .system ? "Обрати отримувача / AirDrop…" : "\(s.title) (як фото)") {
+                Button(s == .system ? tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…") : "\(s.title)") {
                     s.smartShare(items: targets, mode: .photoJPEG, lib: lib)
                 }
             }
             if targets.contains(where: { $0.isRaw }) {
                 Divider()
-                Button("Поділитися / AirDrop (RAW оригінал)") {
+                Button(tr("Поділитися / AirDrop (RAW оригінал)", "Share / AirDrop (Original RAW)")) {
                     SocialTarget.system.smartShare(items: targets, mode: .documentOriginal, lib: lib)
                 }
             }
         }
-        Menu("Відкрити в редакторі") {
+        Menu(tr("Відкрити в редакторі", "Open in Editor")) {
             ForEach(EditorFinder.installed()) { ed in Button(ed.name) { EditorFinder.open(targets.map(\.url), in: ed) } }
             Divider()
-            Button("Вибрати програму…") { EditorFinder.chooseAndOpen(targets.map(\.url)) }
+            Button(tr("Вибрати програму…", "Choose App…")) { EditorFinder.chooseAndOpen(targets.map(\.url)) }
         }
         Divider()
-        Button(item.isVideo ? "Відтворити відео" : "Переглянути") { lib.focusID = item.id; lib.setTab(.preview) }
-        Button("Відкрити в іншій програмі") { lib.openExternally(targets) }
-        Button("Показати у Finder") { lib.revealInFinder(targets) }
+        Button(item.isVideo ? tr("Відтворити відео", "Play Video") : tr("Переглянути", "Preview")) { lib.focusID = item.id; lib.setTab(.preview) }
+        Button(tr("Перегляд на повний екран    F", "Fullscreen Preview    F")) { lib.focusID = item.id; lib.enterFullscreen() }
+        Button(tr("Запустити слайдшоу    S", "Start Slideshow    S")) { lib.focusID = item.id; lib.startSlideshow(fullscreen: true) }
+        Button(tr("Відкрити в іншій програмі", "Open in Default App")) { lib.openExternally(targets) }
+        Button(tr("Показати у Finder", "Reveal in Finder")) { lib.revealInFinder(targets) }
         Divider()
-        Button("Перемістити у Кошик") { lib.trashTargets(targets) }
+        Button(tr("Перемістити у Кошик", "Move to Trash")) { lib.trashTargets(targets) }
     }
 }

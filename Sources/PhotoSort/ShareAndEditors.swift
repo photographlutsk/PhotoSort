@@ -5,19 +5,7 @@ enum SocialTarget: String, CaseIterable, Identifiable {
     case system
     var id: String { rawValue }
 
-    var title: String { "Поділитися / AirDrop…" }
-    var icon: String { "square.and.arrow.up" }
-
-    func installedAppURL() -> URL? { nil }
-
-    func share(_ urls: [URL], flash: (String) -> Void) {
-        guard !urls.isEmpty else { flash("Немає файлів для надсилання"); return }
-        if let win = NSApp.keyWindow, let view = win.contentView {
-            let picker = NSSharingServicePicker(items: urls)
-            let rect = NSRect(x: view.bounds.midX - 10, y: view.bounds.midY - 10, width: 20, height: 20)
-            picker.show(relativeTo: rect, of: view, preferredEdge: .minY)
-        }
-    }
+    var title: String { tr("Поділитися / AirDrop…", "Share / AirDrop…") }
 }
 
 struct ExternalEditor: Identifiable {
@@ -48,7 +36,9 @@ enum EditorFinder {
             for p in paths {
                 let full = p.hasPrefix("/") ? p : "/Applications/" + p
                 if fm.fileExists(atPath: full) {
-                    found.append(ExternalEditor(id: full, name: title, url: URL(fileURLWithPath: full)))
+                    let displayTitle = full.hasSuffix("/Preview.app") ? tr("Оглядач (Preview)", "Preview")
+                        : (full.hasSuffix("/Photos.app") ? tr("Фото (Photos)", "Photos") : title)
+                    found.append(ExternalEditor(id: full, name: displayTitle, url: URL(fileURLWithPath: full)))
                     break
                 }
             }
@@ -67,7 +57,7 @@ enum EditorFinder {
         p.directoryURL = URL(fileURLWithPath: "/Applications")
         p.allowedContentTypes = [.application]
         p.canChooseFiles = true; p.canChooseDirectories = false; p.allowsMultipleSelection = false
-        p.prompt = "Відкрити"
+        p.prompt = tr("Відкрити", "Open")
         if p.runModal() == .OK, let app = p.url {
             NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
         }

@@ -9,51 +9,73 @@ struct PhotoSortApp: App {
         Window("PhotoSort", id: "main") { ContentView().environmentObject(lib).frame(minWidth: 960, minHeight: 620) }
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Гарячі клавіші…") { lib.showShortcuts = true }.keyboardShortcut(",", modifiers: .command)
+                Button(tr("Гарячі клавіші…", "Keyboard Shortcuts…")) { lib.showShortcuts = true }.keyboardShortcut(",", modifiers: .command)
+                Menu(tr("Мова / Language", "Language")) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Button { lib.language = lang } label: {
+                            Text(lib.language == lang ? "✓ \(lang.title)" : lang.title)
+                        }
+                    }
+                }
             }
             CommandGroup(replacing: .newItem) {
-                Button("Відкрити папку…") { lib.openFolderPanel() }.keyboardShortcut("o")
-                Button("Нова папка…") { if let f = lib.folderURL { lib.promptNewFolder(inside: f) } }.disabled(lib.folderURL == nil)
-                Button("Імпорт з карти пам'яті…") { lib.showIngest = true }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button(tr("Відкрити папку…", "Open Folder…")) { lib.openFolderPanel() }.keyboardShortcut("o")
+                Button(tr("Нова папка…", "New Folder…")) { if let f = lib.folderURL { lib.promptNewFolder(inside: f) } }.disabled(lib.folderURL == nil)
+                Button(tr("Імпорт з карти пам'яті…", "Import from Memory Card…")) { lib.showIngest = true }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Divider()
-                Button("Оновити папку") { lib.reload() }.keyboardShortcut("r").disabled(lib.folderURL == nil)
+                Button(tr("Оновити папку", "Reload Folder")) { lib.reload() }.keyboardShortcut("r").disabled(lib.folderURL == nil)
             }
-            CommandMenu("Фото") {
-                Menu("Рейтинг") { ForEach(0...5, id: \.self) { r in Button(r == 0 ? "Без рейтингу (0)" : String(repeating: "★", count: r) + " (\(r))") { lib.setRating(r) } } }
-                Menu("Кольорова мітка") { ForEach(ColorLabel.allCases) { l in Button(l.shortcut.isEmpty ? l.title : "\(l.title) (\(l.shortcut))") { lib.setLabel(l) } } }
-                Menu("Поворот") {
-                    Button("Повернути ліворуч 90° ([)") { lib.rotate(by: -90) }
-                    Button("Повернути праворуч 90° (])") { lib.rotate(by: 90) }
-                    Button("Повернути на 180°") { lib.rotate(by: 180) }
+            CommandMenu(tr("Фото", "Photo")) {
+                Menu(tr("Рейтинг", "Rating")) { ForEach(0...5, id: \.self) { r in Button(r == 0 ? tr("Без рейтингу (0)", "No Rating (0)") : String(repeating: "★", count: r) + " (\(r))") { lib.setRating(r) } } }
+                Menu(tr("Кольорова мітка", "Color Label")) { ForEach(ColorLabel.allCases) { l in Button(l.shortcut.isEmpty ? l.title : "\(l.title) (\(l.shortcut))") { lib.setLabel(l) } } }
+                Menu(tr("Поворот", "Rotate")) {
+                    Button(tr("Повернути ліворуч 90° ([)", "Rotate Left 90° ([)")) { lib.rotate(by: -90) }
+                    Button(tr("Повернути праворуч 90° (])", "Rotate Right 90° (])")) { lib.rotate(by: 90) }
+                    Button(tr("Повернути на 180°", "Rotate 180°")) { lib.rotate(by: 180) }
                     Divider()
-                    Button("Автоповорот вибраних (⌥R)") { lib.autoOrient() }
-                    Button("Автоповорот усієї папки") { lib.autoOrient(allInFolder: true) }
-                    Button("Скинути поворот") { lib.resetRotation() }
+                    Button(tr("Автоповорот вибраних (⌥R)", "Auto-Orient Selected (⌥R)")) { lib.autoOrient() }
+                    Button(tr("Автоповорот усієї папки", "Auto-Orient Whole Folder")) { lib.autoOrient(allInFolder: true) }
+                    Button(tr("Скинути поворот", "Reset Rotation")) { lib.resetRotation() }
                 }
-                Button("Позначити / зняти позначку (T)") { lib.toggleTag() }
+                Button(tr("Позначити / зняти позначку (T)", "Tag / Untag (T)")) { lib.toggleTag() }
                 Divider()
-                Button("Вибрати всі позначені (\(lib.taggedCount))") { lib.selectTagged() }.disabled(lib.taggedCount == 0)
-                Button("Інвертувати вибір") { lib.invertSelection() }
-                Button("Зняти вибір") { lib.selectNone() }.keyboardShortcut("d")
-                Button("Зняти всі позначки") { lib.clearAllTags() }.disabled(lib.taggedCount == 0)
+                Button(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit Fullscreen (F)") : tr("Перегляд на повний екран (F)", "Fullscreen Preview (F)")) { lib.toggleFullscreen() }.disabled(lib.visible.isEmpty)
+                Button(lib.isSlideshowRunning ? tr("Зупинити слайдшоу (S)", "Stop Slideshow (S)") : tr("Запустити слайдшоу (S)", "Start Slideshow (S)")) { lib.toggleSlideshow() }.disabled(lib.visible.isEmpty)
+                Menu(tr("Інтервал слайдшоу", "Slideshow Interval")) {
+                    ForEach([2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { sec in
+                        Button { lib.slideshowInterval = sec } label: {
+                            let label = "\(Int(sec)) \(tr("с", "s"))"
+                            Text(abs(lib.slideshowInterval - sec) < 0.1 ? "✓ \(label)" : label)
+                        }
+                    }
+                    Divider()
+                    Button { lib.slideshowLoop.toggle() } label: {
+                        Text(lib.slideshowLoop ? tr("✓ Повторювати по колу", "✓ Loop Slideshow") : tr("Повторювати по колу", "Loop Slideshow"))
+                    }
+                }
                 Divider()
-                Button("Копіювати у буфер (⌘C)") { lib.copyToClipboard() }.disabled(lib.targetItems.isEmpty)
-                Button("Вставити в поточну папку (⌘V)") { if let f = lib.folderURL { lib.pasteFromClipboard(into: f, move: false) } }
-                Button("Копіювати позначені в папку…") { lib.transfer(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
-                Button("Перемістити позначені в папку…") { lib.transfer(taggedOnly: true, move: true) }.disabled(lib.taggedCount == 0)
-                Button("Нова папка з позначених…") { lib.newFolderFromSelection(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
-                Button("Експорт…") { lib.showExport = true }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Button(tr("Вибрати всі позначені (\(lib.taggedCount))", "Select All Tagged (\(lib.taggedCount))")) { lib.selectTagged() }.disabled(lib.taggedCount == 0)
+                Button(tr("Інвертувати вибір", "Invert Selection")) { lib.invertSelection() }
+                Button(tr("Зняти вибір", "Deselect All")) { lib.selectNone() }.keyboardShortcut("d")
+                Button(tr("Зняти всі позначки", "Clear All Tags")) { lib.clearAllTags() }.disabled(lib.taggedCount == 0)
                 Divider()
-                Button("Метадані…") { lib.metadataTargets = lib.targetItems }.keyboardShortcut("m", modifiers: [.command, .option])
-                Button("Показати у Finder") { lib.revealInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("Відкрити в іншій програмі") { lib.openExternally() }
-                Button("Перемістити у Кошик (⌘⌫)") { lib.trashTargets() }
+                Button(tr("Копіювати у буфер (⌘C)", "Copy to Clipboard (⌘C)")) { lib.copyToClipboard() }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Вставити в поточну папку (⌘V)", "Paste into Current Folder (⌘V)")) { if let f = lib.folderURL { lib.pasteFromClipboard(into: f, move: false) } }
+                Button(tr("Копіювати позначені в папку…", "Copy Tagged to Folder…")) { lib.transfer(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
+                Button(tr("Перемістити позначені в папку…", "Move Tagged to Folder…")) { lib.transfer(taggedOnly: true, move: true) }.disabled(lib.taggedCount == 0)
+                Button(tr("Нова папка з позначених…", "New Folder from Tagged…")) { lib.newFolderFromSelection(taggedOnly: true) }.disabled(lib.taggedCount == 0)
+                Button(tr("Експорт…", "Export…")) { lib.showExport = true }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Divider()
+                Button(tr("Метадані…", "Metadata…")) { lib.metadataTargets = lib.targetItems }.keyboardShortcut("m", modifiers: [.command, .option])
+                Button(tr("Показати у Finder", "Reveal in Finder")) { lib.revealInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Button(tr("Відкрити в іншій програмі", "Open in Default App")) { lib.openExternally() }
+                Button(tr("Перемістити у Кошик (⌘⌫)", "Move to Trash (⌘⌫)")) { lib.trashTargets() }
             }
             CommandGroup(after: .sidebar) {
-                Button(lib.showSidebar ? "Сховати диски й папки" : "Показати диски й папки") { lib.showSidebar.toggle() }.keyboardShortcut("s", modifiers: [.command, .control])
-                Button(lib.showInfo ? "Сховати панель інформації" : "Показати панель інформації") { lib.showInfo.toggle() }
-                Button("Збільшити") { lib.zoomIn() }.keyboardShortcut("=")
-                Button("Зменшити") { lib.zoomOut() }.keyboardShortcut("-")
+                Button(lib.showSidebar ? tr("Сховати диски й папки", "Hide Sidebar") : tr("Показати диски й папки", "Show Sidebar")) { lib.showSidebar.toggle() }.keyboardShortcut("s", modifiers: [.command, .control])
+                Button(lib.showInfo ? tr("Сховати панель інформації", "Hide Info Panel") : tr("Показати панель інформації", "Show Info Panel")) { lib.showInfo.toggle() }
+                Button(tr("Збільшити", "Zoom In")) { lib.zoomIn() }.keyboardShortcut("=")
+                Button(tr("Зменшити", "Zoom Out")) { lib.zoomOut() }.keyboardShortcut("-")
             }
         }
     }

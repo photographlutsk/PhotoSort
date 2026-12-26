@@ -7,7 +7,7 @@ private func chooseFolder(_ message: String, canCreate: Bool = true) -> URL? {
     panel.canChooseFiles = false
     panel.canCreateDirectories = canCreate
     panel.message = message
-    panel.prompt = "Вибрати"
+    panel.prompt = tr("Вибрати", "Choose")
     return panel.runModal() == .OK ? panel.url : nil
 }
 
@@ -19,7 +19,7 @@ private struct FolderField: View {
     var body: some View {
         LabeledContent(title) {
             HStack {
-                Text(url?.path ?? (optional ? "не використовується" : "не вибрано"))
+                Text(url?.path ?? (optional ? tr("не використовується", "not used") : tr("не вибрано", "not selected")))
                     .lineLimit(1)
                     .truncationMode(.head)
                     .foregroundStyle(url == nil ? Color.secondary : Color.primary)
@@ -29,7 +29,7 @@ private struct FolderField: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
                 }
-                Button("Вибрати…") {
+                Button(tr("Вибрати…", "Choose…")) {
                     if let u = chooseFolder(title) { url = u }
                 }
             }
@@ -67,41 +67,41 @@ struct IngestView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Імпорт фото").font(.title2.bold()).padding([.top, .horizontal], 20)
-            Text("Копіювання з карти пам'яті або іншої папки, з упорядкуванням за датою зйомки")
+            Text(tr("Імпорт фото", "Import Photos")).font(.title2.bold()).padding([.top, .horizontal], 20)
+            Text(tr("Копіювання з карти пам'яті або іншої папки, з упорядкуванням за датою зйомки", "Copy from a memory card or folder, organized by capture date"))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
 
             Form {
-                Section("Звідки й куди") {
+                Section(tr("Звідки й куди", "Source & Destination")) {
                     HStack {
-                        FolderField(title: "Джерело (карта)", url: $source)
-                        Menu("Диски") {
+                        FolderField(title: tr("Джерело (карта)", "Source (Card)"), url: $source)
+                        Menu(tr("Диски", "Drives")) {
                             ForEach(mountedVolumes(), id: \.self) { v in
                                 Button(v.lastPathComponent) { source = v }
                             }
                         }
                         .fixedSize()
                     }
-                    FolderField(title: "Основна папка", url: $primary)
-                    FolderField(title: "Резервна копія", url: $backup, optional: true)
+                    FolderField(title: tr("Основна папка", "Primary Folder"), url: $primary)
+                    FolderField(title: tr("Резервна копія", "Backup Folder"), url: $backup, optional: true)
                 }
-                Section("Структура") {
-                    TextField("Підпапка", text: $folderTemplate)
-                    TextField("Ім'я файлу", text: $nameTemplate)
-                    Stepper("Початковий номер {seq}: \(startSeq)", value: $startSeq, in: 0...99999)
-                    Text("Шаблони: {yyyy} {yy} {MM} {dd} {HH} {mm} {ss} {name} {seq}\nПриклад: \(example)")
+                Section(tr("Структура", "Structure")) {
+                    TextField(tr("Підпапка", "Subfolder"), text: $folderTemplate)
+                    TextField(tr("Ім'я файлу", "File Name"), text: $nameTemplate)
+                    Stepper(tr("Початковий номер {seq}: \(startSeq)", "Starting sequence {seq}: \(startSeq)"), value: $startSeq, in: 0...99999)
+                    Text(tr("Шаблони: {yyyy} {yy} {MM} {dd} {HH} {mm} {ss} {name} {seq}\nПриклад: \(example)", "Tokens: {yyyy} {yy} {MM} {dd} {HH} {mm} {ss} {name} {seq}\nExample: \(example)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Section("Параметри") {
-                    Picker("Файли", selection: $types) {
+                Section(tr("Параметри", "Options")) {
+                    Picker(tr("Файли", "Files"), selection: $types) {
                         ForEach(IngestTypes.allCases) { Text($0.title).tag($0) }
                     }
-                    Toggle("Пропускати вже скопійовані (те саме ім'я й розмір)", isOn: $skipDuplicates)
-                    Toggle("Відкрити папку після імпорту", isOn: $openAfter)
-                    TextField("Автор (dc:creator)", text: $creator)
-                    TextField("Копірайт", text: $copyright, prompt: Text("© 2026 Ім'я Прізвище"))
+                    Toggle(tr("Пропускати вже скопійовані (те саме ім'я й розмір)", "Skip existing files (same name & size)"), isOn: $skipDuplicates)
+                    Toggle(tr("Відкрити папку після імпорту", "Open folder after import"), isOn: $openAfter)
+                    TextField(tr("Автор (dc:creator)", "Creator (dc:creator)"), text: $creator)
+                    TextField(tr("Копірайт", "Copyright"), text: $copyright, prompt: Text(tr("© 2026 Ім'я Прізвище", "© 2026 Your Name")))
                 }
             }
             .formStyle(.grouped)
@@ -121,10 +121,10 @@ struct IngestView: View {
 
             HStack {
                 Spacer()
-                Button("Скасувати") { dismiss() }
+                Button(tr("Скасувати", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(running)
-                Button("Імпортувати") { start() }
+                Button(tr("Імпортувати", "Import")) { start() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(running || source == nil || primary == nil)
             }
@@ -156,13 +156,13 @@ struct IngestView: View {
                                       onlyTypes: types, creator: creator, copyright: copyright)
         running = true
         progress = 0
-        progressText = "Підготовка…"
+        progressText = tr("Підготовка…", "Preparing…")
         let tracker = IngestTracker()
         let progressBinding = $progress
         let textBinding = $progressText
         tracker.onChange = { done, total in
             progressBinding.wrappedValue = total > 0 ? Double(done) / Double(total) : 1
-            textBinding.wrappedValue = "Скопійовано \(done) з \(total)"
+            textBinding.wrappedValue = tr("Скопійовано \(done) з \(total)", "Copied \(done) of \(total)")
         }
         Task { @MainActor in
             let result = await Task.detached(priority: .userInitiated) {
@@ -171,9 +171,10 @@ struct IngestView: View {
                 }
             }.value
             running = false
-            var msg = "Імпортовано: \(result.copied)"
-            if result.skipped > 0 { msg += ", пропущено дублікатів: \(result.skipped)" }
-            if result.failed > 0 { msg += ", помилок: \(result.failed)" }
+            var msg = tr("Імпортовано: \(result.copied)", "Imported: \(result.copied)")
+            if result.skipped > 0 { msg += tr(", пропущено дублікатів: \(result.skipped)", ", skipped duplicates: \(result.skipped)") }
+            if result.failed > 0 { msg += tr(", помилок: \(result.failed)", ", failed: \(result.failed)") }
+            if result.backupFailed > 0 { msg += tr(", помилок резервної копії: \(result.backupFailed)", ", backup failed: \(result.backupFailed)") }
             lib.flash(msg)
             dismiss()
             if openAfter {
@@ -204,18 +205,18 @@ struct ExportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Експорт / Конвертер").font(.title2.bold()).padding([.top, .horizontal], 20)
+            Text(tr("Експорт / Конвертер", "Export / Convert")).font(.title2.bold()).padding([.top, .horizontal], 20)
             Form {
-                Picker("Що експортувати", selection: $taggedOnly) {
-                    Text("Вибрані (\(lib.targetItems.filter { !$0.isVideo }.count))").tag(false)
-                    Text("Позначені (\(lib.items.filter { $0.ann.tagged && !$0.isVideo }.count))").tag(true)
+                Picker(tr("Що експортувати", "Source"), selection: $taggedOnly) {
+                    Text(tr("Вибрані (\(lib.targetItems.filter { !$0.isVideo }.count))", "Selected (\(lib.targetItems.filter { !$0.isVideo }.count))")).tag(false)
+                    Text(tr("Позначені (\(lib.items.filter { $0.ann.tagged && !$0.isVideo }.count))", "Tagged (\(lib.items.filter { $0.ann.tagged && !$0.isVideo }.count))")).tag(true)
                 }
                 .pickerStyle(.radioGroup)
-                Picker("Формат", selection: $formatRaw) {
+                Picker(tr("Формат", "Format"), selection: $formatRaw) {
                     ForEach(ExportFormat.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                Picker("Довша сторона", selection: $maxPixel) {
-                    Text("Оригінал").tag(0)
+                Picker(tr("Довша сторона", "Long Edge"), selection: $maxPixel) {
+                    Text(tr("Оригінал", "Original")).tag(0)
                     Text("6000 px").tag(6000)
                     Text("4096 px").tag(4096)
                     Text("3000 px").tag(3000)
@@ -224,16 +225,16 @@ struct ExportView: View {
                     Text("1080 px").tag(1080)
                 }
                 if format.lossy {
-                    LabeledContent("Якість: \(Int(quality * 100))%") {
+                    LabeledContent(tr("Якість: \(Int(quality * 100))%", "Quality: \(Int(quality * 100))%")) {
                         Slider(value: $quality, in: 0.4...1.0)
                     }
                 }
-                FolderField(title: "Папка призначення", url: $dest)
-                Text("EXIF, GPS, поворот, підпис, ключові слова, автор, копірайт і рейтинг будуть записані у файл.")
+                FolderField(title: tr("Папка призначення", "Destination Folder"), url: $dest)
+                Text(tr("EXIF, GPS, поворот, підпис, ключові слова, автор, копірайт і рейтинг будуть записані у файл.", "EXIF, GPS, rotation, caption, keywords, creator, copyright, and rating will be embedded."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if skippedVideos > 0 {
-                    Text("Відеофайлів у виборі (\(skippedVideos)) — вони пропускаються при конвертації фото.")
+                    Text(tr("Відеофайлів у виборі (\(skippedVideos)) — вони пропускаються при конвертації фото.", "Videos in selection (\(skippedVideos)) will be skipped during photo conversion."))
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -256,10 +257,10 @@ struct ExportView: View {
 
             HStack {
                 Spacer()
-                Button(isEmbedded ? "Назад до сітки" : "Скасувати") {
+                Button(isEmbedded ? tr("Назад до сітки", "Back to Grid") : tr("Скасувати", "Cancel")) {
                     if isEmbedded { lib.setTab(.grid) } else { dismiss() }
                 }.keyboardShortcut(.cancelAction)
-                Button("Експортувати \(list.count)") {
+                Button(tr("Експортувати \(list.count)", "Export \(list.count)")) {
                     guard let dest else { return }
                     UserDefaults.standard.set(dest.path, forKey: "export.dest")
                     lib.runExport(list, to: dest, maxPixel: maxPixel > 0 ? maxPixel : nil, quality: quality, format: format)
@@ -294,35 +295,35 @@ struct MetadataEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(multi ? "Метадані для \(targets.count) фото" : "Метадані: \(targets.first?.name ?? "")")
+            Text(multi ? tr("Метадані для \(targets.count) фото", "Metadata for \(targets.count) Photos") : tr("Метадані: \(targets.first?.name ?? "")", "Metadata: \(targets.first?.name ?? "")"))
                 .font(.title2.bold())
                 .lineLimit(1)
                 .padding([.top, .horizontal], 20)
             if multi {
-                Text("Порожні поля не змінюються.")
+                Text(tr("Порожні поля не змінюються.", "Empty fields remain unchanged."))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
             }
             Form {
-                LabeledContent("Підпис") {
+                LabeledContent(tr("Підпис", "Caption")) {
                     TextEditor(text: $caption)
                         .font(.body)
                         .frame(height: 80)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.3)))
                 }
-                TextField("Ключові слова", text: $keywords, prompt: Text("через кому: весілля, Київ, портрет"))
+                TextField(tr("Ключові слова", "Keywords"), text: $keywords, prompt: Text(tr("через кому: весілля, Київ, портрет", "comma-separated: wedding, Kyiv, portrait")))
                 if multi {
-                    Toggle("Додати до наявних ключових слів (а не замінити)", isOn: $addKeywords)
+                    Toggle(tr("Додати до наявних ключових слів (а не замінити)", "Append to existing keywords (do not replace)"), isOn: $addKeywords)
                 }
-                TextField("Автор", text: $creator)
-                TextField("Копірайт", text: $copyright, prompt: Text("© 2026 Ім'я Прізвище"))
+                TextField(tr("Автор", "Creator"), text: $creator)
+                TextField(tr("Копірайт", "Copyright"), text: $copyright, prompt: Text(tr("© 2026 Ім'я Прізвище", "© 2026 Your Name")))
             }
             .formStyle(.grouped)
 
             HStack {
                 Spacer()
-                Button("Скасувати") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Зберегти") { save() }.keyboardShortcut(.defaultAction)
+                Button(tr("Скасувати", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("Зберегти", "Save")) { save() }.keyboardShortcut(.defaultAction)
             }
             .padding(20)
         }

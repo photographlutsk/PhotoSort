@@ -3,9 +3,9 @@ enum WorkTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .grid: return "Сітка"
-        case .preview: return "Перегляд"
-        case .convert: return "Конвертер"
+        case .grid: return tr("Сітка", "Grid")
+        case .preview: return tr("Перегляд", "Preview")
+        case .convert: return tr("Конвертер", "Convert")
         }
     }
     var icon: String {
@@ -92,10 +92,31 @@ final class Library: ObservableObject {
     @Published var showPreview = false {
         didSet {
             if !showPreview {
+                stopSlideshow()
                 zoomed = false
                 zoomScale = 1.0
                 if activeTab == .preview { activeTab = .grid }
             }
+        }
+    }
+    @Published var isFullscreen = false
+    @Published var isSlideshowRunning = false
+    @Published var slideshowInterval: Double = UserDefaults.standard.object(forKey: "slideshowInterval") as? Double ?? 3.0 {
+        didSet {
+            let clamped = max(1.0, min(60.0, slideshowInterval))
+            if clamped != slideshowInterval { slideshowInterval = clamped; return }
+            UserDefaults.standard.set(slideshowInterval, forKey: "slideshowInterval")
+            if isSlideshowRunning { restartSlideshowTimer() }
+        }
+    }
+    @Published var slideshowLoop: Bool = UserDefaults.standard.object(forKey: "slideshowLoop") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(slideshowLoop, forKey: "slideshowLoop") }
+    }
+    @Published var language: AppLanguage = AppLanguage.current {
+        didSet {
+            AppLanguage.current = language
+            UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
+            objectWillChange.send()
         }
     }
     @Published var zoomed = false
@@ -137,6 +158,8 @@ final class Library: ObservableObject {
     var columns = 1
     private var loadTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
+    private var slideshowTask: Task<Void, Never>?
+    private var savedPanelsBeforeFullscreen: (sidebar: Bool, info: Bool)? = nil
     private var dirtyAnnotations = Set<URL>()
     private var suppressRefresh = false
 
@@ -175,7 +198,7 @@ final class Library: ObservableObject {
 
     func openFolderPanel() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false
-        p.prompt = "Відкрити"; p.message = "Виберіть папку з фотографіями або відео"
+        p.prompt = tr("Відкрити", "Open"); p.message = tr("Виберіть папку з фотографіями або відео", "Select a folder with photos or videos")
         if p.runModal() == .OK, let u = p.url { open(folder: u) }
     }
     func reload() {
@@ -190,25 +213,26 @@ final class Library: ObservableObject {
     }
 
     func open(folder: URL) {
+        stopSlideshow()
         loadTask?.cancel(); ThumbnailCache.shared.clear(); PreviewCache.shared.clear()
         folderURL = folder; accessError = nil; dirtyAnnotations.removeAll()
         UserDefaults.standard.set(folder.path, forKey: "lastFolder")
         NSDocumentController.shared.noteNewRecentDocumentURL(folder)
         items = []; visible = []; selection = []; focusID = nil; anchorID = nil; showPreview = false
-        loadingText = "Сканування папки…"
+        loadingText = tr("Сканування папки…", "Scanning folder…")
         let recursive = includeSubfolders
         loadTask = Task { @MainActor [weak self] in
             let res: Result<[FileEntry], Error> = await Task.detached(priority: .userInitiated) { Result { try Library.scan(folder: folder, recursive: recursive) } }.value
             guard let self, !Task.isCancelled else { return }
             switch res {
             case .failure(let err):
-                self.loadingText = nil; self.accessError = err.localizedDescription; self.flash("Немає доступу до папки")
+                self.loadingText = nil; self.accessError = err.localizedDescription; self.flash(tr("Немає доступу до папки", "No access to folder"))
             case .success(let entries):
                 let newItems = entries.map(PhotoItem.init(entry:))
                 self.items = newItems; self.refresh()
                 if let first = self.visible.first?.id { self.focusID = first; self.selection = [first]; self.anchorID = first }
                 if self.activeTab == .preview { self.showPreview = self.focusedItem != nil }
-                if newItems.isEmpty { self.loadingText = nil; self.flash("У цій папці немає фото чи відео"); return }
+                if newItems.isEmpty { self.loadingText = nil; self.flash(tr("У цій папці немає фото чи відео", "No photos or videos in this folder")); return }
                 await self.loadMetadata(for: newItems)
                 if !Task.isCancelled && self.autoOrientOnOpen {
                     let candidates = self.items.filter { !$0.isVideo && $0.ann.rotation == 0 }
@@ -252,7 +276,7 @@ final class Library: ObservableObject {
                 let item = list[start + k]; item.meta = r.0
                 if !dirtyAnnotations.contains(item.url) { item.ann = r.1 }
             }
-            start = end; loadingText = "Читання метаданих: \(start) з \(total)"
+            start = end; loadingText = tr("Читання метаданих: \(start) з \(total)", "Reading metadata: \(start) of \(total)")
         }
         loadingText = nil; let kf = focusID, ks = selection; refresh()
         let ids = Set(visible.map(\.id)); selection = ks.intersection(ids)
@@ -358,9 +382,9 @@ final class Library: ObservableObject {
         if let first = visible.first?.id { focusID = first; anchorID = first }
         showPreview = false
         if visible.isEmpty {
-            flash(exact.map { "Немає файлів із рейтингом \($0)★" } ?? "Немає файлів із зірочками")
+            flash(exact.map { tr("Немає файлів із рейтингом \($0)★", "No files rated \($0)★") } ?? tr("Немає файлів із зірочками", "No rated files"))
         } else {
-            flash(exact.map { "Показано й вибрано \(visible.count) файлів (\($0)★)" } ?? "Показано й вибрано за рейтингом: \(visible.count)")
+            flash(exact.map { tr("Показано й вибрано \(visible.count) файлів (\($0)★)", "Showing & selected \(visible.count) files (\($0)★)") } ?? tr("Показано й вибрано за рейтингом: \(visible.count)", "Showing & selected by rating: \(visible.count)"))
         }
     }
 
@@ -437,12 +461,149 @@ final class Library: ObservableObject {
         return true
     }
 
+    // MARK: Повноекранний перегляд та слайдшоу
+
+    func toggleFullscreen() {
+        if isFullscreen { exitFullscreen() } else { enterFullscreen() }
+    }
+
+    func enterFullscreen() {
+        guard !visible.isEmpty || showPreview else { return }
+        if !showPreview {
+            if focusID == nil, let first = visible.first?.id { focusID = first; selection = [first]; anchorID = first }
+            setTab(.preview)
+        }
+        guard focusedItem != nil else { return }
+        if savedPanelsBeforeFullscreen == nil {
+            savedPanelsBeforeFullscreen = (showSidebar, showInfo)
+        }
+        showSidebar = false
+        showInfo = false
+        isFullscreen = true
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow, !win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+        }
+    }
+
+    func exitFullscreen() {
+        stopSlideshow()
+        isFullscreen = false
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow, win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+        }
+        if let saved = savedPanelsBeforeFullscreen {
+            showSidebar = saved.sidebar
+            showInfo = saved.info
+            savedPanelsBeforeFullscreen = nil
+        }
+    }
+
+    func handleWindowFullscreenChange(_ isNowFull: Bool) {
+        if isNowFull {
+            if !isFullscreen {
+                if savedPanelsBeforeFullscreen == nil {
+                    savedPanelsBeforeFullscreen = (showSidebar, showInfo)
+                }
+                isFullscreen = true
+                if showPreview {
+                    showSidebar = false
+                    showInfo = false
+                }
+            }
+        } else {
+            if isFullscreen {
+                stopSlideshow()
+                isFullscreen = false
+                if let saved = savedPanelsBeforeFullscreen {
+                    showSidebar = saved.sidebar
+                    showInfo = saved.info
+                    savedPanelsBeforeFullscreen = nil
+                }
+            }
+        }
+    }
+
+    func startSlideshow(fullscreen: Bool = false) {
+        guard !visible.isEmpty else {
+            flash(tr("Немає фото для слайдшоу", "No photos for slideshow"))
+            return
+        }
+        if focusID == nil, let first = visible.first?.id {
+            focusID = first; selection = [first]; anchorID = first
+        }
+        if fullscreen {
+            enterFullscreen()
+        } else if !showPreview {
+            setTab(.preview)
+        }
+        isSlideshowRunning = true
+        restartSlideshowTimer()
+        let sec = Int(slideshowInterval.rounded())
+        flash(tr("Слайдшоу запущено (\(sec) с)", "Slideshow started (\(sec)s)"))
+    }
+
+    func stopSlideshow(silent: Bool = true) {
+        slideshowTask?.cancel()
+        slideshowTask = nil
+        if isSlideshowRunning {
+            isSlideshowRunning = false
+            if !silent {
+                flash(tr("Слайдшоу зупинено", "Slideshow stopped"))
+            }
+        }
+    }
+
+    func toggleSlideshow() {
+        if isSlideshowRunning {
+            stopSlideshow(silent: false)
+        } else {
+            startSlideshow(fullscreen: false)
+        }
+    }
+
+    private func restartSlideshowTimer() {
+        slideshowTask?.cancel()
+        let interval = max(1.0, slideshowInterval)
+        slideshowTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let ns = UInt64(interval * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: ns)
+                guard let self, !Task.isCancelled, self.isSlideshowRunning else { return }
+                self.advanceSlideshow(step: 1)
+            }
+        }
+    }
+
+    func advanceSlideshow(step: Int = 1) {
+        guard !visible.isEmpty else { stopSlideshow(); return }
+        let cur = focusedIndex ?? 0
+        var next = cur + step
+        if next >= visible.count {
+            if slideshowLoop {
+                next = 0
+            } else {
+                stopSlideshow()
+                flash(tr("Слайдшоу завершено", "Slideshow finished"))
+                return
+            }
+        } else if next < 0 {
+            next = slideshowLoop ? visible.count - 1 : 0
+        }
+        let id = visible[next].id
+        focusID = id
+        selection = [id]
+        anchorID = id
+        let prefetchIdx = [next + 1, next + 2, next - 1].filter { visible.indices.contains($0) }.map { visible[$0].url }
+        PreviewCache.shared.prefetch(prefetchIdx)
+    }
+
     func setTab(_ tab: WorkTab) {
         activeTab = tab
         if tab == .preview {
             if focusID == nil, let first = visible.first?.id { focusID = first; selection = [first] }
             showPreview = focusedItem != nil
         } else {
+            if isFullscreen { exitFullscreen() }
             showPreview = false
         }
     }
@@ -452,11 +613,11 @@ final class Library: ObservableObject {
     func selectNone() { selection = []; focusID = nil; anchorID = nil }
     func invertSelection() { selection = Set(visible.map(\.id)).subtracting(selection) }
     func selectTagged() {
-        let all = taggedItems; guard !all.isEmpty else { flash("Немає позначених файлів (клавіша T)"); return }
+        let all = taggedItems; guard !all.isEmpty else { flash(tr("Немає позначених файлів (клавіша T)", "No tagged files (press T)")); return }
         if visible.filter({ $0.ann.tagged }).count < all.count { resetFilters() }
         let ids = Set(all.map(\.id)); selection = ids
         if let first = visible.first(where: { ids.contains($0.id) })?.id { focusID = first; anchorID = first }
-        showPreview = false; flash("Вибрано позначених: \(all.count)")
+        showPreview = false; flash(tr("Вибрано позначених: \(all.count)", "Selected tagged: \(all.count)"))
     }
 
     func modify(_ targets: [PhotoItem], _ change: (inout PhotoAnnotations) -> Void) {
@@ -467,27 +628,27 @@ final class Library: ObservableObject {
             item.ann = a; dirtyAnnotations.insert(item.url)
             guard queued.insert(XMPStore.sidecarURL(for: item.url).path).inserted else { continue }
             let name = item.name
-            XMPStore.writeAsync(a, for: item.url) { [weak self] e in DispatchQueue.main.async { self?.flash("XMP помилка (\(name)): \(e.localizedDescription)") } }
+            XMPStore.writeAsync(a, for: item.url) { [weak self] e in DispatchQueue.main.async { self?.flash(tr("XMP помилка (\(name)): \(e.localizedDescription)", "XMP error (\(name)): \(e.localizedDescription)")) } }
         }
         if filterActive || sortKey == .rating || sortKey == .label || sortKey == .taggedFirst { refresh() } else { objectWillChange.send() }
     }
-    func setRating(_ r: Int, for targets: [PhotoItem]? = nil) { let t = targets ?? targetItems; modify(t) { $0.rating = r }; if t.count > 1 { flash("Рейтинг \(r) для \(t.count) файлів") } }
+    func setRating(_ r: Int, for targets: [PhotoItem]? = nil) { let t = targets ?? targetItems; modify(t) { $0.rating = r }; if t.count > 1 { flash(tr("Рейтинг \(r) для \(t.count) файлів", "Rated \(r) for \(t.count) files")) } }
     func setLabel(_ l: ColorLabel, for targets: [PhotoItem]? = nil) { let t = targets ?? targetItems; let same = !t.isEmpty && t.allSatisfy { $0.ann.label == l }; modify(t) { $0.label = same ? .none : l } }
     func toggleTag(for targets: [PhotoItem]? = nil) { let t = targets ?? targetItems; let all = !t.isEmpty && t.allSatisfy { $0.ann.tagged }; modify(t) { $0.tagged = !all } }
-    func clearAllTags() { let list = taggedItems; guard !list.isEmpty else { return }; modify(list) { $0.tagged = false }; flash("Усі позначки знято (\(list.count))") }
+    func clearAllTags() { let list = taggedItems; guard !list.isEmpty else { return }; modify(list) { $0.tagged = false }; flash(tr("Усі позначки знято (\(list.count))", "All tags cleared (\(list.count))")) }
 
     // MARK: Поворот та автоповорот фото
 
     func rotate(by deltaDegrees: Int, for targets: [PhotoItem]? = nil) {
         let photos = (targets ?? targetItems).filter { !$0.isVideo }
-        guard !photos.isEmpty else { flash("Оберіть фото для повороту"); return }
+        guard !photos.isEmpty else { flash(tr("Оберіть фото для повороту", "Select a photo to rotate")); return }
         modify(photos) { a in
             a.rotation = PhotoAnnotations.normalizeRotation(a.rotation + deltaDegrees)
         }
         if photos.count == 1 {
-            flash("Поворот: \(photos[0].ann.rotation)°")
+            flash(tr("Поворот: \(photos[0].ann.rotation)°", "Rotation: \(photos[0].ann.rotation)°"))
         } else {
-            flash("Повернуто фото: \(photos.count)")
+            flash(tr("Повернуто фото: \(photos.count)", "Rotated photos: \(photos.count)"))
         }
     }
 
@@ -495,19 +656,19 @@ final class Library: ObservableObject {
         let photos = (targets ?? targetItems).filter { !$0.isVideo }
         guard !photos.isEmpty else { return }
         modify(photos) { $0.rotation = 0 }
-        flash("Поворот скинуто")
+        flash(tr("Поворот скинуто", "Rotation reset"))
     }
 
     func autoOrient(targets: [PhotoItem]? = nil, allInFolder: Bool = false, silentIfNone: Bool = false) {
-        guard !busy else { flash("Зачекайте завершення попередньої операції"); return }
+        guard !busy else { flash(tr("Зачекайте завершення попередньої операції", "Wait for the previous operation to finish")); return }
         let source = allInFolder ? items : (targets ?? targetItems)
         let photos = source.filter { !$0.isVideo }
-        guard !photos.isEmpty else { if !silentIfNone { flash("Немає фото для автоповороту") }; return }
+        guard !photos.isEmpty else { if !silentIfNone { flash(tr("Немає фото для автоповороту", "No photos to auto-orient")) }; return }
 
         busy = true
         let total = photos.count
         progressFraction = 0
-        loadingText = "Автоповорот: 0% (0 з \(total))"
+        loadingText = tr("Автоповорот: 0% (0 з \(total))", "Auto-orient: 0% (0 of \(total))")
         let urls = photos.map(\.url)
 
         Task { @MainActor [weak self] in
@@ -528,7 +689,7 @@ final class Library: ObservableObject {
                         DispatchQueue.main.async { [weak self] in
                             if let self, self.busy {
                                 self.progressFraction = frac
-                                self.loadingText = "Автоповорот: \(pct)% (\(current) з \(total))"
+                                self.loadingText = tr("Автоповорот: \(pct)% (\(current) з \(total))", "Auto-orient: \(pct)% (\(current) of \(total))")
                             }
                         }
                     }
@@ -550,9 +711,9 @@ final class Library: ObservableObject {
                 }
             }
             if changed > 0 {
-                self.flash("Автоповорот: виправлено \(changed) з \(total) фото")
+                self.flash(tr("Автоповорот: виправлено \(changed) з \(total) фото", "Auto-orient: fixed \(changed) of \(total) photos"))
             } else if !silentIfNone {
-                self.flash("Усі \(total) фото вже правильно орієнтовані")
+                self.flash(tr("Усі \(total) фото вже правильно орієнтовані", "All \(total) photos are already oriented correctly"))
             }
         }
     }
@@ -562,12 +723,12 @@ final class Library: ObservableObject {
         return !u.isEmpty
     }
     func copyToClipboard(_ targets: [PhotoItem]? = nil) {
-        let list = targets ?? targetItems; guard !list.isEmpty else { flash("Нічого не вибрано"); return }
+        let list = targets ?? targetItems; guard !list.isEmpty else { flash(tr("Нічого не вибрано", "Nothing selected")); return }
         let pb = NSPasteboard.general; pb.clearContents(); pb.writeObjects(list.map { $0.url as NSURL })
-        flash("Скопійовано у буфер: \(list.count). Натисніть ⌘V у потрібній папці")
+        flash(tr("Скопійовано у буфер: \(list.count). Натисніть ⌘V у потрібній папці", "Copied to clipboard: \(list.count). Press ⌘V in destination folder"))
     }
     func pasteFromClipboard(into dest: URL, move: Bool = false) {
-        guard let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { flash("У буфері обміну немає файлів"); return }
+        guard let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { flash(tr("У буфері обміну немає файлів", "No files on clipboard")); return }
         transfer(urls: urls, to: dest, move: move)
     }
 
@@ -584,6 +745,8 @@ final class Library: ObservableObject {
             case .zoomIn: zoomIn(); return true
             case .zoomOut: zoomOut(); return true
             case .zoom100: if showPreview && focusedItem?.isVideo != true { toggleZoom(); return true }
+            case .toggleFullscreen: if folderURL != nil { toggleFullscreen(); return true }
+            case .toggleSlideshow: if folderURL != nil { toggleSlideshow(); return true }
             case .toggleInfo: showInfo.toggle(); return true
             case .toggleSidebar: showSidebar.toggle(); return true
             case .nextTheme: nextTheme(); return true
@@ -600,23 +763,30 @@ final class Library: ObservableObject {
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let cmd = flags.contains(.command), shift = flags.contains(.shift), opt = flags.contains(.option), ctrl = flags.contains(.control)
         if cmd && opt && !ctrl && !shift && e.keyCode == 9 { if let f = folderURL { pasteFromClipboard(into: f, move: true); return true }; return false }
-        if cmd && shift && !ctrl && !opt {
-            if e.keyCode == 17 { selectTagged(); return true }
-            if e.keyCode == 45 { if let f = folderURL { promptNewFolder(inside: f) }; return true }
-            return false
-        }
         guard folderURL != nil else { return false }
         let other = ctrl || opt
         switch e.keyCode {
-        case 123: moveFocus(by: -1, extend: shift && !showPreview); return true
-        case 124: moveFocus(by: 1, extend: shift && !showPreview); return true
-        case 125: moveFocus(by: showPreview ? 1 : columns, extend: shift && !showPreview); return true
-        case 126: moveFocus(by: showPreview ? -1 : -columns, extend: shift && !showPreview); return true
+        case 123:
+            moveFocus(by: -1, extend: shift && !showPreview)
+            if isSlideshowRunning { restartSlideshowTimer() }
+            return true
+        case 124:
+            moveFocus(by: 1, extend: shift && !showPreview)
+            if isSlideshowRunning { restartSlideshowTimer() }
+            return true
+        case 125:
+            moveFocus(by: showPreview ? 1 : columns, extend: shift && !showPreview)
+            if isSlideshowRunning { restartSlideshowTimer() }
+            return true
+        case 126:
+            moveFocus(by: showPreview ? -1 : -columns, extend: shift && !showPreview)
+            if isSlideshowRunning { restartSlideshowTimer() }
+            return true
         case 115: jump(toStart: true); return true
         case 119: jump(toStart: false); return true
         case 49:
             if cmd || other { return false }
-            // У перегляді відео Пробіл залишаємо плеєру (Play/Pause)
+            if isSlideshowRunning { toggleSlideshow(); return true }
             if showPreview && focusedItem?.isVideo == true { return false }
             if focusedItem != nil {
                 if showPreview { setTab(.grid) } else { setTab(.preview) }
@@ -628,7 +798,12 @@ final class Library: ObservableObject {
                 if showPreview { setTab(.grid) } else { setTab(.preview) }
             }
             return true
-        case 53: if zoomed { zoomReset(); return true }; if showPreview { setTab(.grid); return true }; return false
+        case 53:
+            if isSlideshowRunning { stopSlideshow(silent: false); return true }
+            if isFullscreen { exitFullscreen(); return true }
+            if zoomed { zoomReset(); return true }
+            if showPreview { setTab(.grid); return true }
+            return false
         case 51, 117: if cmd { trashTargets(); return true }; return false
         default: break
         }
@@ -644,11 +819,8 @@ final class Library: ObservableObject {
             switch d { case 0...5: setRating(d); case 6: setLabel(.red); case 7: setLabel(.yellow); case 8: setLabel(.green); case 9: setLabel(.blue); default: break }
             return true
         }
-        if e.keyCode == 17 { toggleTag(); return true }
-        if e.keyCode == 6 { if showPreview && focusedItem?.isVideo != true { toggleZoom(); return true }; return false }
-        if e.keyCode == 24 || e.keyCode == 69 { zoomIn(); return true }
-        if e.keyCode == 27 || e.keyCode == 78 { zoomOut(); return true }
-        if e.keyCode == 34 { showInfo.toggle(); return true }
+        if e.keyCode == 69 { zoomIn(); return true }
+        if e.keyCode == 78 { zoomOut(); return true }
         return false
     }
 
@@ -658,22 +830,22 @@ final class Library: ObservableObject {
 
     func promptNewFolder(inside parent: URL, offerTransferFrom targets: [PhotoItem]? = nil) {
         let alert = NSAlert(); let count = targets?.count ?? 0
-        alert.messageText = count > 0 ? "Нова папка для \(count) файлів" : "Нова папка"
-        alert.informativeText = "Буде створено в: \(parent.path)"
+        alert.messageText = count > 0 ? tr("Нова папка для \(count) файлів", "New Folder for \(count) Files") : tr("Нова папка", "New Folder")
+        alert.informativeText = tr("Буде створено в: \(parent.path)", "Will be created in: \(parent.path)")
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        input.placeholderString = "Наприклад: Відібрані"; input.stringValue = count > 0 ? "Відібрані" : ""
+        input.placeholderString = tr("Наприклад: Відібрані", "Example: Selected"); input.stringValue = count > 0 ? tr("Відібрані", "Selected") : ""
         alert.accessoryView = input; alert.window.initialFirstResponder = input
         if let targets, !targets.isEmpty {
-            alert.addButton(withTitle: "Створити й копіювати (\(targets.count))")
-            alert.addButton(withTitle: "Створити й перемістити (\(targets.count))")
-            alert.addButton(withTitle: "Тільки створити"); alert.addButton(withTitle: "Скасувати")
-        } else { alert.addButton(withTitle: "Створити"); alert.addButton(withTitle: "Скасувати") }
+            alert.addButton(withTitle: tr("Створити й копіювати (\(targets.count))", "Create & Copy (\(targets.count))"))
+            alert.addButton(withTitle: tr("Створити й перемістити (\(targets.count))", "Create & Move (\(targets.count))"))
+            alert.addButton(withTitle: tr("Тільки створити", "Create Only")); alert.addButton(withTitle: tr("Скасувати", "Cancel"))
+        } else { alert.addButton(withTitle: tr("Створити", "Create")); alert.addButton(withTitle: tr("Скасувати", "Cancel")) }
         alert.layout(); let resp = alert.runModal()
         if let targets, !targets.isEmpty {
             if resp.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 { return }
         } else if resp != .alertFirstButtonReturn { return }
         let raw = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "\0", with: "")
-        guard !raw.isEmpty, raw != ".", raw != ".." else { flash("Некоректна назва папки"); return }
+        guard !raw.isEmpty, raw != ".", raw != ".." else { flash(tr("Некоректна назва папки", "Invalid folder name")); return }
         let newURL = parent.appendingPathComponent(raw, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: newURL, withIntermediateDirectories: true)
@@ -681,13 +853,13 @@ final class Library: ObservableObject {
             if let targets, !targets.isEmpty {
                 if resp == .alertFirstButtonReturn { transfer(urls: targets.map(\.url), to: newURL, move: false) }
                 else if resp == .alertSecondButtonReturn { transfer(urls: targets.map(\.url), to: newURL, move: true) }
-                else { flash("Створено папку «\(raw)»") }
-            } else { flash("Створено папку «\(raw)»") }
-        } catch { flash("Не вдалося створити папку: \(error.localizedDescription)") }
+                else { flash(tr("Створено папку «\(raw)»", "Created folder “\(raw)”")) }
+            } else { flash(tr("Створено папку «\(raw)»", "Created folder “\(raw)”")) }
+        } catch { flash(tr("Не вдалося створити папку: \(error.localizedDescription)", "Could not create folder: \(error.localizedDescription)")) }
     }
-    func newFolderFromSelection(taggedOnly: Bool, move: Bool) {
+    func newFolderFromSelection(taggedOnly: Bool) {
         let list = taggedOnly ? taggedItems : targetItems
-        guard !list.isEmpty else { flash(taggedOnly ? "Немає позначених файлів (клавіша T)" : "Нічого не вибрано"); return }
+        guard !list.isEmpty else { flash(taggedOnly ? tr("Немає позначених файлів (клавіша T)", "No tagged files (press T)") : tr("Нічого не вибрано", "Nothing selected")); return }
         guard let parent = folderURL ?? list.first?.url.deletingLastPathComponent() else { return }
         promptNewFolder(inside: parent, offerTransferFrom: list)
     }
@@ -695,8 +867,8 @@ final class Library: ObservableObject {
     func trashTargets(_ targets: [PhotoItem]? = nil) {
         let t = targets ?? targetItems; guard !t.isEmpty else { return }
         let alert = NSAlert()
-        alert.messageText = t.count == 1 ? "Перемістити «\(t[0].name)» у Кошик?" : "Перемістити \(t.count) файлів у Кошик?"
-        alert.addButton(withTitle: "У Кошик"); alert.addButton(withTitle: "Скасувати"); alert.alertStyle = .warning
+        alert.messageText = t.count == 1 ? tr("Перемістити «\(t[0].name)» у Кошик?", "Move “\(t[0].name)” to Trash?") : tr("Перемістити \(t.count) файлів у Кошик?", "Move \(t.count) files to Trash?")
+        alert.addButton(withTitle: tr("У Кошик", "Move to Trash")); alert.addButton(withTitle: tr("Скасувати", "Cancel")); alert.alertStyle = .warning
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let fm = FileManager.default; var ok: [PhotoItem] = []; var failed = 0
         for item in t {
@@ -711,23 +883,25 @@ final class Library: ObservableObject {
         }
         let oldIdx = focusedIndex ?? 0; items = items.filter { !remIDs.contains($0.id) }; refresh()
         if !visible.isEmpty { let id = visible[min(oldIdx, visible.count - 1)].id; focusID = id; selection = [id]; anchorID = id } else { showPreview = false }
-        flash(failed == 0 ? "Переміщено у Кошик: \(ok.count)" : "У Кошик: \(ok.count), помилок: \(failed)")
+        flash(failed == 0 ? tr("Переміщено у Кошик: \(ok.count)", "Moved to Trash: \(ok.count)") : tr("У Кошик: \(ok.count), помилок: \(failed)", "Trashed: \(ok.count), failed: \(failed)"))
     }
 
     func transfer(taggedOnly: Bool, move: Bool) {
         let list = taggedOnly ? taggedItems : targetItems
-        guard !list.isEmpty else { flash(taggedOnly ? "Немає позначених файлів (клавіша T)" : "Нічого не вибрано"); return }
+        guard !list.isEmpty else { flash(taggedOnly ? tr("Немає позначених файлів (клавіша T)", "No tagged files (press T)") : tr("Нічого не вибрано", "Nothing selected")); return }
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-        p.prompt = move ? "Перемістити сюди" : "Копіювати сюди"; p.message = "\(move ? "Перемістити" : "Копіювати") \(list.count) файлів в папку:"
+        p.prompt = move ? tr("Перемістити сюди", "Move Here") : tr("Копіювати сюди", "Copy Here")
+        p.message = move ? tr("Перемістити \(list.count) файлів в папку:", "Move \(list.count) files to folder:") : tr("Копіювати \(list.count) файлів в папку:", "Copy \(list.count) files to folder:")
         guard p.runModal() == .OK, let dest = p.url else { return }
         transfer(urls: list.map(\.url), to: dest, move: move)
     }
 
     func transferRated(move: Bool) {
         let list = ratedItems
-        guard !list.isEmpty else { flash("Немає файлів із рейтингом (зірочками)"); return }
+        guard !list.isEmpty else { flash(tr("Немає файлів із рейтингом (зірочками)", "No rated files")); return }
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-        p.prompt = move ? "Перемістити сюди" : "Копіювати сюди"; p.message = "\(move ? "Перемістити" : "Копіювати") \(list.count) файлів із рейтингом в папку:"
+        p.prompt = move ? tr("Перемістити сюди", "Move Here") : tr("Копіювати сюди", "Copy Here")
+        p.message = move ? tr("Перемістити \(list.count) файлів із рейтингом в папку:", "Move \(list.count) rated files to folder:") : tr("Копіювати \(list.count) файлів із рейтингом в папку:", "Copy \(list.count) rated files to folder:")
         guard p.runModal() == .OK, let dest = p.url else { return }
         transfer(urls: list.map(\.url), to: dest, move: move)
     }
@@ -779,32 +953,32 @@ final class Library: ObservableObject {
             } else {
                 let suggested = nextUniqueURL(for: src.lastPathComponent).lastPathComponent
                 let alert = NSAlert()
-                alert.messageText = "Файл «\(src.lastPathComponent)» уже існує"
+                alert.messageText = tr("Файл «\(src.lastPathComponent)» уже існує", "File “\(src.lastPathComponent)” already exists")
                 alert.informativeText = remainingConflicts > 0
-                    ? "У папці «\(dest.lastPathComponent)» вже є файл з таким ім'ям (ще конфліктів: \(remainingConflicts)). Оберіть дію:"
-                    : "У папці «\(dest.lastPathComponent)» вже є файл з таким ім'ям. Оберіть дію:"
+                    ? tr("У папці «\(dest.lastPathComponent)» вже є файл з таким ім'ям (ще конфліктів: \(remainingConflicts)). Оберіть дію:", "Folder “\(dest.lastPathComponent)” already contains a file with this name (\(remainingConflicts) more conflicts). Choose an action:")
+                    : tr("У папці «\(dest.lastPathComponent)» вже є файл з таким ім'ям. Оберіть дію:", "Folder “\(dest.lastPathComponent)” already contains a file with this name. Choose an action:")
                 alert.alertStyle = .warning
 
                 let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: remainingConflicts > 0 ? 54 : 26))
                 let nameField = NSTextField(frame: NSRect(x: 0, y: remainingConflicts > 0 ? 28 : 0, width: 340, height: 24))
                 nameField.stringValue = suggested
-                nameField.placeholderString = "Нове ім'я для перейменування"
+                nameField.placeholderString = tr("Нове ім'я для перейменування", "New name for rename")
                 box.addSubview(nameField)
 
                 var allCheck: NSButton? = nil
                 if remainingConflicts > 0 {
-                    let cb = NSButton(checkboxWithTitle: "Застосувати до всіх конфліктів (\(remainingConflicts + 1))", target: nil, action: nil)
+                    let cb = NSButton(checkboxWithTitle: tr("Застосувати до всіх конфліктів (\(remainingConflicts + 1))", "Apply to all conflicts (\(remainingConflicts + 1))"), target: nil, action: nil)
                     cb.frame = NSRect(x: 0, y: 0, width: 340, height: 22)
                     cb.state = .off
                     box.addSubview(cb)
                     allCheck = cb
                 }
                 alert.accessoryView = box
-                alert.addButton(withTitle: "Замінити")
-                alert.addButton(withTitle: "Копіювати дубль")
-                alert.addButton(withTitle: "Перейменувати")
-                alert.addButton(withTitle: "Пропустити")
-                alert.addButton(withTitle: "Скасувати")
+                alert.addButton(withTitle: tr("Замінити", "Replace"))
+                alert.addButton(withTitle: tr("Копіювати дубль", "Keep Both"))
+                alert.addButton(withTitle: tr("Перейменувати", "Rename"))
+                alert.addButton(withTitle: tr("Пропустити", "Skip"))
+                alert.addButton(withTitle: tr("Скасувати", "Cancel"))
                 alert.layout()
                 let resp = alert.runModal()
                 let useForAll = (allCheck?.state == .on)
@@ -852,23 +1026,23 @@ final class Library: ObservableObject {
 
     func transfer(urls: [URL], to dest: URL, move: Bool) {
         guard !urls.isEmpty else { return }
-        guard !busy else { flash("Зачекайте завершення попередньої операції"); return }
+        guard !busy else { flash(tr("Зачекайте завершення попередньої операції", "Wait for the previous operation to finish")); return }
         guard let resolved = resolveTransferPlan(urls: urls, to: dest, move: move) else {
-            flash("Операцію скасовано")
+            flash(tr("Операцію скасовано", "Operation cancelled"))
             return
         }
         let plan = resolved.plan
         let preSkipped = resolved.skipped
         if plan.isEmpty {
-            flash(preSkipped > 0 ? "Пропущено: \(preSkipped)" : "Немає файлів для передачі")
+            flash(preSkipped > 0 ? tr("Пропущено: \(preSkipped)", "Skipped: \(preSkipped)") : tr("Немає файлів для передачі", "No files to transfer"))
             return
         }
 
         busy = true
         let total = plan.count
-        let verb = move ? "Переміщення" : "Копіювання"
+        let verb = move ? tr("Переміщення", "Moving") : tr("Копіювання", "Copying")
         progressFraction = 0
-        loadingText = "\(verb): 0% (0 з \(total))"
+        loadingText = "\(verb): 0% (0 / \(total))"
         let cur = folderURL?.standardizedFileURL, destStd = dest.standardizedFileURL, rec = includeSubfolders
 
         Task { @MainActor [weak self] in
@@ -879,7 +1053,7 @@ final class Library: ObservableObject {
                     DispatchQueue.main.async { [weak self] in
                         if let self, self.busy {
                             self.progressFraction = frac
-                            self.loadingText = "\(verb): \(pct)% (\(done) з \(tot))"
+                            self.loadingText = "\(verb): \(pct)% (\(done) / \(tot))"
                         }
                     }
                 }
@@ -897,23 +1071,23 @@ final class Library: ObservableObject {
             }
             if let cur, destStd == cur || (rec && destStd.path.hasPrefix(cur.path + "/")) { self.open(folder: cur) }
             let totalSkipped = res.skipped + preSkipped
-            var parts = ["\(move ? "Переміщено" : "Скопійовано"): \(res.succeeded)"]
-            if totalSkipped > 0 { parts.append("пропущено: \(totalSkipped)") }
-            if res.failed > 0 { parts.append("помилок: \(res.failed)") }
+            var parts = ["\(move ? tr("Переміщено", "Moved") : tr("Скопійовано", "Copied")): \(res.succeeded)"]
+            if totalSkipped > 0 { parts.append(tr("пропущено: \(totalSkipped)", "skipped: \(totalSkipped)")) }
+            if res.failed > 0 { parts.append(tr("помилок: \(res.failed)", "failed: \(res.failed)")) }
             parts.append("→ \(dest.lastPathComponent)")
             self.flash(parts.joined(separator: ", "))
         }
     }
 
     func runExport(_ list: [PhotoItem], to dest: URL, maxPixel: Int?, quality: Double, format: ExportFormat) {
-        guard !busy else { flash("Зачекайте завершення попередньої операції"); return }
+        guard !busy else { flash(tr("Зачекайте завершення попередньої операції", "Wait for the previous operation to finish")); return }
         let photos = list.filter { !$0.isVideo }
-        guard !photos.isEmpty else { flash("Немає фото для конвертації (відео не конвертується)"); return }
+        guard !photos.isEmpty else { flash(tr("Немає фото для конвертації (відео не конвертується)", "No photos to convert (videos are skipped)")); return }
         let jobs = photos.map { ($0.url, $0.ann) }
         let total = jobs.count
         busy = true
         progressFraction = 0
-        loadingText = "Експорт: 0% (0 з \(total))"
+        loadingText = tr("Експорт: 0% (0 з \(total))", "Export: 0% (0 of \(total))")
         Task { @MainActor [weak self] in
             let ok = await Task.detached(priority: .userInitiated) { () -> Int in
                 FileOps.export(jobs, to: dest, maxPixel: maxPixel, quality: quality, format: format) { done in
@@ -922,7 +1096,7 @@ final class Library: ObservableObject {
                     DispatchQueue.main.async { [weak self] in
                         if let self, self.busy {
                             self.progressFraction = frac
-                            self.loadingText = "Експорт: \(pct)% (\(done) з \(total))"
+                            self.loadingText = tr("Експорт: \(pct)% (\(done) з \(total))", "Export: \(pct)% (\(done) of \(total))")
                         }
                     }
                 }
@@ -931,7 +1105,7 @@ final class Library: ObservableObject {
             self.busy = false
             self.loadingText = nil
             self.progressFraction = nil
-            self.flash("Експортовано: \(ok) з \(total)")
+            self.flash(tr("Експортовано: \(ok) з \(total)", "Exported: \(ok) of \(total)"))
             NSWorkspace.shared.activateFileViewerSelecting([dest])
         }
     }
@@ -946,7 +1120,7 @@ final class Library: ObservableObject {
             if let creator { a.creator = creator }
             if let copyright { a.copyright = copyright }
         }
-        flash("Метадані збережено для \(targets.count) файлів")
+        flash(tr("Метадані збережено для \(targets.count) файлів", "Metadata saved for \(targets.count) files"))
     }
 
     func flash(_ text: String) {
@@ -959,7 +1133,7 @@ extension Library {
     func nextTheme() {
         let all = AppTheme.allCases
         if let i = all.firstIndex(of: theme) { theme = all[(i + 1) % all.count] }
-        flash("Тема: \(theme.title)")
+        flash(tr("Тема: \(theme.title)", "Theme: \(theme.title)"))
     }
     func quickShare() {
         showSharePopover = true

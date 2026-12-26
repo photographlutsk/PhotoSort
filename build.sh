@@ -23,6 +23,19 @@ make_app() {
   codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$DIR"
 }
 
+make_dmg() {
+  local LABEL="$1"
+  local APP_DIR="$OUT/${APP_NAME}-${LABEL}.app"
+  local DMG="$OUT/${APP_NAME}-${VERSION}-macOS-${LABEL}.dmg"
+  local STAGE="$OUT/.dmg-stage-${LABEL}"
+  rm -rf "$STAGE" "$DMG"
+  mkdir -p "$STAGE"
+  cp -R "$APP_DIR" "$STAGE/${APP_NAME}.app"
+  ln -s /Applications "$STAGE/Applications"
+  hdiutil create -volname "${APP_NAME}" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$STAGE"
+}
+
 echo "▶ Збірка Apple Silicon (arm64)…"
 swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macosx13.0 Sources/PhotoSort/*.swift -o "$OUT/${APP_NAME}-arm64-bin"
 make_app "AppleSilicon-arm64" "$OUT/${APP_NAME}-arm64-bin"
@@ -36,6 +49,11 @@ lipo -create "$OUT/${APP_NAME}-arm64-bin" "$OUT/${APP_NAME}-x86_64-bin" -output 
 make_app "Universal" "$OUT/${APP_NAME}-u"
 rm -f "$OUT/${APP_NAME}-arm64-bin" "$OUT/${APP_NAME}-x86_64-bin" "$OUT/${APP_NAME}-u"
 
-echo "✅ Готово! Збірки в папці dist/:"
-ls -ld "$OUT"/*.app
+echo "▶ Створення 3 DMG-інсталяторів (arm64, x86_64, Universal)…"
+make_dmg "AppleSilicon-arm64"
+make_dmg "Intel-x86_64"
+make_dmg "Universal"
+
+echo "✅ Готово! Збірки та DMG в папці dist/:"
+ls -lh "$OUT"/*.dmg
 file "$OUT/${APP_NAME}-Universal.app/Contents/MacOS/$APP_NAME"

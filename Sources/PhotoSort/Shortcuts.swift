@@ -5,6 +5,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case toggleTag, selectTagged, clearTags
     case rotateLeft, rotateRight, autoOrient
     case zoomIn, zoomOut, zoom100
+    case toggleFullscreen, toggleSlideshow
     case toggleInfo, toggleSidebar, nextTheme
     case quickShare, copyTagged, moveTagged, newFolder
     case tabGrid, tabPreview, tabConvert
@@ -12,25 +13,27 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .toggleTag: return "Позначити / зняти позначку"
-        case .selectTagged: return "Вибрати всі позначені"
-        case .clearTags: return "Зняти всі позначки"
-        case .rotateLeft: return "Повернути ліворуч 90°"
-        case .rotateRight: return "Повернути праворуч 90°"
-        case .autoOrient: return "Автоповорот (аналіз)"
-        case .zoomIn: return "Збільшити"
-        case .zoomOut: return "Зменшити"
-        case .zoom100: return "100% / Вмістити"
-        case .toggleInfo: return "Панель інформації"
-        case .toggleSidebar: return "Диски й папки"
-        case .nextTheme: return "Наступна тема"
-        case .quickShare: return "Надіслати / Поділитися"
-        case .copyTagged: return "Копіювати позначені в папку…"
-        case .moveTagged: return "Перемістити позначені в папку…"
-        case .newFolder: return "Нова папка…"
-        case .tabGrid: return "Вкладка: Сітка"
-        case .tabPreview: return "Вкладка: Перегляд"
-        case .tabConvert: return "Вкладка: Конвертер"
+        case .toggleTag: return tr("Позначити / зняти позначку", "Tag / Untag")
+        case .selectTagged: return tr("Вибрати всі позначені", "Select All Tagged")
+        case .clearTags: return tr("Зняти всі позначки", "Clear All Tags")
+        case .rotateLeft: return tr("Повернути ліворуч 90°", "Rotate Left 90°")
+        case .rotateRight: return tr("Повернути праворуч 90°", "Rotate Right 90°")
+        case .autoOrient: return tr("Автоповорот (аналіз)", "Auto-Orient (Analyze)")
+        case .zoomIn: return tr("Збільшити", "Zoom In")
+        case .zoomOut: return tr("Зменшити", "Zoom Out")
+        case .zoom100: return tr("100% / Вмістити", "Zoom / Fit")
+        case .toggleFullscreen: return tr("Повний екран", "Toggle Fullscreen")
+        case .toggleSlideshow: return tr("Слайдшоу (Старт / Пауза)", "Slideshow (Start / Pause)")
+        case .toggleInfo: return tr("Панель інформації", "Toggle Info Panel")
+        case .toggleSidebar: return tr("Диски й папки", "Toggle Sidebar")
+        case .nextTheme: return tr("Наступна тема", "Next Theme")
+        case .quickShare: return tr("Надіслати / Поділитися", "Share")
+        case .copyTagged: return tr("Копіювати позначені в папку…", "Copy Tagged to Folder…")
+        case .moveTagged: return tr("Перемістити позначені в папку…", "Move Tagged to Folder…")
+        case .newFolder: return tr("Нова папка…", "New Folder…")
+        case .tabGrid: return tr("Вкладка: Сітка", "Tab: Grid")
+        case .tabPreview: return tr("Вкладка: Перегляд", "Tab: Preview")
+        case .tabConvert: return tr("Вкладка: Конвертер", "Tab: Convert")
         }
     }
 
@@ -49,6 +52,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .zoomIn: return KeyCombo(keyCode: 24, modifiers: 0, label: "=")
         case .zoomOut: return KeyCombo(keyCode: 27, modifiers: 0, label: "-")
         case .zoom100: return KeyCombo(keyCode: 6, modifiers: 0, label: "Z")
+        case .toggleFullscreen: return KeyCombo(keyCode: 3, modifiers: 0, label: "F")
+        case .toggleSlideshow: return KeyCombo(keyCode: 1, modifiers: 0, label: "S")
         case .toggleInfo: return KeyCombo(keyCode: 34, modifiers: 0, label: "I")
         case .toggleSidebar: return KeyCombo(keyCode: 1, modifiers: cmd | ctl, label: "⌃⌘S")
         case .nextTheme: return KeyCombo(keyCode: 17, modifiers: cmd | ctl, label: "⌃⌘T")
@@ -144,9 +149,9 @@ struct ShortcutsSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Гарячі клавіші").font(.title3.bold())
+                Text(tr("Гарячі клавіші", "Keyboard Shortcuts")).font(.title3.bold())
                 Spacer()
-                Button("Скинути за замовчуванням") { shortcuts.resetAll() }
+                Button(tr("Скинути за замовчуванням", "Reset Defaults")) { shortcuts.resetAll() }
             }.padding(16)
             Divider()
             List(ShortcutAction.allCases) { action in
@@ -156,7 +161,7 @@ struct ShortcutsSettingsView: View {
                     Button {
                         startRecording(action)
                     } label: {
-                        Text(recording == action ? "Натисніть клавішу…" : shortcuts.combo(for: action).label)
+                        Text(recording == action ? tr("Натисніть клавішу…", "Press a key…") : shortcuts.combo(for: action).label)
                             .font(.system(.callout, design: .monospaced).weight(.semibold))
                             .frame(minWidth: 96)
                     }
@@ -166,10 +171,10 @@ struct ShortcutsSettingsView: View {
             }
             Divider()
             HStack {
-                Text("Клікніть по клавіші та натисніть нову комбінацію (Esc — скасувати).")
+                Text(tr("Клікніть по клавіші та натисніть нову комбінацію (Esc — скасувати).", "Click a shortcut and press a new key combination (Esc to cancel)."))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Готово") { stopRecording(); dismiss() }.keyboardShortcut(.defaultAction)
+                Button(tr("Готово", "Done")) { stopRecording(); dismiss() }.keyboardShortcut(.defaultAction)
             }.padding(14)
         }
         .frame(width: 500, height: 560)

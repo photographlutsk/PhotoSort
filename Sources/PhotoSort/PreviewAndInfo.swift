@@ -29,6 +29,7 @@ struct PreviewView: View {
                     rotation: lib.focusedItem?.ann.rotation ?? 0,
                     targetZoom: lib.zoomScale,
                     zoomCommandVersion: lib.zoomCommandVersion,
+                    isFullscreen: lib.isFullscreen,
                     onMagnificationChanged: { mag in
                         lib.syncZoomFromScrollView(mag)
                     },
@@ -47,11 +48,25 @@ struct PreviewView: View {
 
             if let item = lib.focusedItem {
                 VStack {
-                    HStack {
+                    HStack(spacing: 10) {
+                        if lib.isSlideshowRunning {
+                            HStack(spacing: 6) {
+                                Image(systemName: "play.fill").font(.system(size: 10))
+                                Text("\(tr("Слайдшоу", "Slideshow")) · \(Int(lib.slideshowInterval.rounded()))\(tr("с", "s"))")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                        }
                         Spacer()
+                        Button { lib.toggleFullscreen() } label: {
+                            Image(systemName: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left.circle.fill" : "arrow.up.left.and.arrow.down.right.circle.fill")
+                                .font(.system(size: 22)).foregroundStyle(.white.opacity(0.8))
+                        }.buttonStyle(.plain).help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Повний екран (F)", "Fullscreen (F)"))
                         Button { lib.setTab(.grid) } label: {
                             Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.75))
-                        }.buttonStyle(.plain).help("Закрити перегляд (Esc)")
+                        }.buttonStyle(.plain).help(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
                     }.padding(14)
                     Spacer()
                     PreviewHUD(item: item, index: (lib.focusedIndex ?? 0) + 1, total: lib.visible.count).padding(.bottom, 14)
@@ -125,6 +140,13 @@ private final class ZoomImageCanvasView: NSView {
 private final class SmoothZoomScrollView: NSScrollView {
     var onMagnificationChanged: ((Double) -> Void)?
     var onSwipe: ((Int) -> Void)?
+    var isFullscreen: Bool = false {
+        didSet {
+            if oldValue != isFullscreen && lastAspect > 0 {
+                updateCanvasFitFrame(aspect: lastAspect, forceCenter: magnification <= 1.01)
+            }
+        }
+    }
 
     private var lastPanPoint: NSPoint? = nil
     private var lastLayoutSize: NSSize = .zero
@@ -197,8 +219,10 @@ private final class SmoothZoomScrollView: NSScrollView {
     }
 
     private func updateCanvasFitFrame(aspect: CGFloat, forceCenter: Bool) {
-        let availW = max(100, bounds.width - 48)
-        let availH = max(100, bounds.height - 132)
+        let padX: CGFloat = isFullscreen ? 16 : 48
+        let padY: CGFloat = isFullscreen ? 96 : 132
+        let availW = max(100, bounds.width - padX)
+        let availH = max(100, bounds.height - padY)
         let fitW: CGFloat
         let fitH: CGFloat
         if availW / availH > aspect {
@@ -321,6 +345,7 @@ struct ZoomableImageView: NSViewRepresentable {
     let rotation: Int
     let targetZoom: Double
     let zoomCommandVersion: Int
+    let isFullscreen: Bool
     let onMagnificationChanged: (Double) -> Void
     let onSwipe: (Int) -> Void
 
@@ -336,6 +361,7 @@ struct ZoomableImageView: NSViewRepresentable {
         let sv = SmoothZoomScrollView(frame: .zero)
         sv.onMagnificationChanged = onMagnificationChanged
         sv.onSwipe = onSwipe
+        sv.isFullscreen = isFullscreen
         context.coordinator.lastItemID = itemID
         context.coordinator.lastRotation = rotation
         context.coordinator.lastCommandVersion = zoomCommandVersion
@@ -347,6 +373,7 @@ struct ZoomableImageView: NSViewRepresentable {
         guard let sv = nsView as? SmoothZoomScrollView else { return }
         sv.onMagnificationChanged = onMagnificationChanged
         sv.onSwipe = onSwipe
+        sv.isFullscreen = isFullscreen
         let itemChanged = context.coordinator.lastItemID != itemID
         let rotChanged = context.coordinator.lastRotation != rotation
         if itemChanged || rotChanged {
@@ -385,11 +412,11 @@ struct VideoPreviewContainer: View {
                     } else {
                         Image(systemName: "film.stack").font(.system(size: 56)).foregroundStyle(.white.opacity(0.6))
                     }
-                    Text("Формат \(item.ext) потребує зовнішнього плеєра").font(.headline).foregroundStyle(.white)
-                    Text("macOS не відтворює цей кодек/контейнер напряму, але ви можете відкрити його в плеєрі за 1 клік:")
+                    Text(tr("Формат \(item.ext) потребує зовнішнього плеєра", "Format \(item.ext) requires an external player")).font(.headline).foregroundStyle(.white)
+                    Text(tr("macOS не відтворює цей кодек/контейнер напряму, але ви можете відкрити його в плеєрі за 1 клік:", "macOS cannot play this codec/container directly, but you can open it in an external player:"))
                         .font(.callout).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).frame(maxWidth: 420)
                     HStack(spacing: 10) {
-                        Button { lib.openExternally([item]) } label: { Label("Відкрити за замовчуванням", systemImage: "play.circle.fill") }
+                        Button { lib.openExternally([item]) } label: { Label(tr("Відкрити за замовчуванням", "Open Default Player"), systemImage: "play.circle.fill") }
                             .buttonStyle(.borderedProminent)
                         ForEach(EditorFinder.installedVideoPlayers()) { player in
                             Button(player.name) { EditorFinder.open([item.url], in: player) }
@@ -399,7 +426,7 @@ struct VideoPreviewContainer: View {
                 }
                 .padding(24)
             } else {
-                ProgressView("Завантаження відео…").controlSize(.large).tint(.white)
+                ProgressView(tr("Завантаження відео…", "Loading video…")).controlSize(.large).tint(.white)
             }
         }
         .task(id: item.url) {
@@ -475,34 +502,57 @@ struct PreviewHUD: View {
                 if !item.isVideo {
                     Divider().frame(height: 16)
                     HStack(spacing: 6) {
-                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.buttonStyle(.plain).help("Повернути ліворуч 90° ([)")
-                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.buttonStyle(.plain).help("Повернути праворуч 90° (])")
-                        Button { lib.autoOrient(targets: [item]) } label: { Image(systemName: "wand.and.stars") }.buttonStyle(.plain).help("Автоповорот (аналіз, ⌥R)")
+                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.buttonStyle(.plain).help(tr("Повернути ліворуч 90° ([)", "Rotate left 90° ([)"))
+                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.buttonStyle(.plain).help(tr("Повернути праворуч 90° (])", "Rotate right 90° (])"))
+                        Button { lib.autoOrient(targets: [item]) } label: { Image(systemName: "wand.and.stars") }.buttonStyle(.plain).help(tr("Автоповорот (аналіз, ⌥R)", "Auto-orient (⌥R)"))
                     }
                     Divider().frame(height: 16)
                     HStack(spacing: 6) {
-                        Button { lib.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(.plain).help("Зменшити (-)")
+                        Button { lib.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(.plain).help(tr("Зменшити (-)", "Zoom out (-)"))
                         Button {
                             lib.toggleZoom()
                         } label: {
-                            Text(lib.zoomed ? "\(Int((lib.zoomScale * 100).rounded()))%" : "Вмістити")
+                            Text(lib.zoomed ? "\(Int((lib.zoomScale * 100).rounded()))%" : tr("Вмістити", "Fit"))
                                 .font(.caption.bold())
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(lib.zoomed ? lib.theme.accent : Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        }.buttonStyle(.plain).help("250% / Вмістити (Z)")
-                        Button { lib.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(.plain).help("Збільшити (=)")
+                        }.buttonStyle(.plain).help(tr("250% / Вмістити (Z)", "250% / Fit (Z)"))
+                        Button { lib.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(.plain).help(tr("Збільшити (=)", "Zoom in (=)"))
                     }
                 }
                 Divider().frame(height: 16)
                 HStack(spacing: 8) {
-                    Button { lib.copyToClipboard([item]) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).help("Копіювати у буфер (⌘C)")
-                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: false) } label: { Image(systemName: "folder.badge.plus") }.buttonStyle(.plain).help("Копіювати в папку…")
-                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: true) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("Перемістити в папку…")
+                    Button { lib.toggleSlideshow() } label: {
+                        Image(systemName: lib.isSlideshowRunning ? "pause.fill" : "play.fill")
+                    }.buttonStyle(.plain).help(lib.isSlideshowRunning ? tr("Зупинити слайдшоу (S)", "Stop slideshow (S)") : tr("Запустити слайдшоу (S)", "Start slideshow (S)"))
+                    Menu {
+                        ForEach([2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { sec in
+                            Button { lib.slideshowInterval = sec } label: {
+                                let label = "\(Int(sec))\(tr("с", "s"))"
+                                Text(abs(lib.slideshowInterval - sec) < 0.1 ? "✓ \(label)" : label)
+                            }
+                        }
+                        Divider()
+                        Button { lib.slideshowLoop.toggle() } label: {
+                            Text(lib.slideshowLoop ? tr("✓ По колу", "✓ Loop") : tr("По колу", "Loop"))
+                        }
+                    } label: {
+                        Text("\(Int(lib.slideshowInterval.rounded()))\(tr("с", "s"))").font(.caption.bold())
+                    }.menuStyle(.borderlessButton).fixedSize()
+                    Button { lib.toggleFullscreen() } label: {
+                        Image(systemName: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    }.buttonStyle(.plain).help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Повний екран (F)", "Fullscreen (F)"))
+                }
+                Divider().frame(height: 16)
+                HStack(spacing: 8) {
+                    Button { lib.copyToClipboard([item]) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).help(tr("Копіювати у буфер (⌘C)", "Copy to clipboard (⌘C)"))
+                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: false) } label: { Image(systemName: "folder.badge.plus") }.buttonStyle(.plain).help(tr("Копіювати в папку…", "Copy to folder…"))
+                    Button { lib.selection = [item.id]; lib.transfer(taggedOnly: false, move: true) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help(tr("Перемістити в папку…", "Move to folder…"))
                     if !item.isVideo {
-                        Button { lib.selection = [item.id]; lib.showExport = true } label: { Image(systemName: "square.and.arrow.down") }.buttonStyle(.plain).help("Експортувати фото… (⇧⌘E)")
+                        Button { lib.selection = [item.id]; lib.showExport = true } label: { Image(systemName: "square.and.arrow.down") }.buttonStyle(.plain).help(tr("Експортувати фото… (⇧⌘E)", "Export photo… (⇧⌘E)"))
                     }
-                    Button { SocialTarget.system.smartShare(items: [item], mode: .photoJPEG, lib: lib) } label: { Image(systemName: "square.and.arrow.up") }.buttonStyle(.plain).help("Поділитися / AirDrop…")
-                    Button { lib.trashTargets([item]) } label: { Image(systemName: "trash") }.buttonStyle(.plain).help("У Кошик (⌘⌫)")
+                    Button { SocialTarget.system.smartShare(items: [item], mode: .photoJPEG, lib: lib) } label: { Image(systemName: "square.and.arrow.up") }.buttonStyle(.plain).help(tr("Поділитися / AirDrop…", "Share / AirDrop…"))
+                    Button { lib.trashTargets([item]) } label: { Image(systemName: "trash") }.buttonStyle(.plain).help(tr("У Кошик (⌘⌫)", "Move to Trash (⌘⌫)"))
                 }
             }
             if let meta = item.meta {
@@ -526,7 +576,7 @@ struct InfoPanel: View {
             VStack(alignment: .leading, spacing: 14) {
                 if lib.selection.count > 1 && !lib.showPreview { MultiSelectionInfo(count: lib.selection.count) }
                 else if let item = lib.focusedItem { ItemInfo(item: item) }
-                else { Text("Немає вибраного файлу").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 40) }
+                else { Text(tr("Немає вибраного файлу", "No file selected")).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 40) }
             }.padding(14)
         }.background(lib.theme.sidebarBackground)
     }
@@ -537,10 +587,10 @@ struct RatingFilterBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("ПОКАЗАТИ ЗА РЕЙТИНГОМ").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text(tr("ПОКАЗАТИ ЗА РЕЙТИНГОМ", "FILTER BY RATING")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 if lib.ratingOnlyActive {
-                    Button("Усі") { lib.resetFilters() }
+                    Button(tr("Усі", "All")) { lib.resetFilters() }
                         .buttonStyle(.plain)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(lib.theme.accent)
@@ -562,7 +612,7 @@ struct RatingFilterBar: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Показати тільки файли з будь-яким рейтингом (від 1★ до 5★)")
+                .help(tr("Показати тільки файли з будь-яким рейтингом (від 1★ до 5★)", "Show only files with any rating (1★–5★)"))
 
                 ForEach(1...5, id: \.self) { r in
                     let active = lib.exactRating == r
@@ -574,7 +624,7 @@ struct RatingFilterBar: View {
                             .foregroundStyle(active ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
-                    .help("Показати тільки файли з рейтингом \(r)★ (не змінює оцінку фото)")
+                    .help(tr("Показати тільки файли з рейтингом \(r)★ (не змінює оцінку фото)", "Show only files rated \(r)★"))
                 }
             }
         }
@@ -585,8 +635,8 @@ struct MultiSelectionInfo: View {
     @EnvironmentObject var lib: Library; let count: Int
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Вибрано файлів: \(count)").font(.headline)
-            Text("Оцінити вибрані").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(tr("Вибрано файлів: \(count)", "Selected files: \(count)")).font(.headline)
+            Text(tr("Оцінити вибрані", "Rate Selected")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             StarsEditor(rating: 0) { lib.setRating($0) }
             LabelPickerRow(current: .none) { lib.setLabel($0) }
             Divider()
@@ -595,21 +645,21 @@ struct MultiSelectionInfo: View {
             HStack(spacing: 6) {
                 Button { lib.rotate(by: -90) } label: { Label("−90°", systemImage: "rotate.left") }
                 Button { lib.rotate(by: 90) } label: { Label("+90°", systemImage: "rotate.right") }
-                Button { lib.autoOrient() } label: { Label("Авто", systemImage: "wand.and.stars") }
+                Button { lib.autoOrient() } label: { Label(tr("Авто", "Auto"), systemImage: "wand.and.stars") }
             }.controlSize(.small)
             Divider()
-            Button("Позначити / зняти (T)") { lib.toggleTag() }
-            Button("Копіювати в папку…") { lib.transfer(taggedOnly: false, move: false) }
-            Button("Перемістити в папку…") { lib.transfer(taggedOnly: false, move: true) }
-            Button("Експортувати фото…") { lib.showExport = true }
+            Button(tr("Позначити / зняти (T)", "Tag / Untag (T)")) { lib.toggleTag() }
+            Button(tr("Копіювати в папку…", "Copy to Folder…")) { lib.transfer(taggedOnly: false, move: false) }
+            Button(tr("Перемістити в папку…", "Move to Folder…")) { lib.transfer(taggedOnly: false, move: true) }
+            Button(tr("Експортувати фото…", "Export Photos…")) { lib.showExport = true }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                Text("НАДІСЛАТИ (\(count))").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                SocialShareRow(items: lib.targetItems, iconSize: 24)
+                Text(tr("НАДІСЛАТИ (\(count))", "SHARE (\(count))")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                SocialShareRow(items: lib.targetItems)
             }
-            Menu("Відкрити в редакторі") {
+            Menu(tr("Відкрити в редакторі", "Open in Editor")) {
                 ForEach(EditorFinder.installed()) { ed in Button(ed.name) { EditorFinder.open(lib.targetItems.map(\.url), in: ed) } }
-                Divider(); Button("Вибрати програму…") { EditorFinder.chooseAndOpen(lib.targetItems.map(\.url)) }
+                Divider(); Button(tr("Вибрати програму…", "Choose App…")) { EditorFinder.chooseAndOpen(lib.targetItems.map(\.url)) }
             }
         }
     }
@@ -622,9 +672,9 @@ struct ItemInfo: View {
             Text(item.name).font(.headline).textSelection(.enabled)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Позначено", isOn: Binding(get: { item.ann.tagged }, set: { _ in lib.toggleTag(for: [item]) }))
+                    Toggle(tr("Позначено", "Tagged"), isOn: Binding(get: { item.ann.tagged }, set: { _ in lib.toggleTag(for: [item]) }))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Оцінити фото").font(.caption2).foregroundStyle(.secondary)
+                        Text(tr("Оцінити фото", "Rate photo")).font(.caption2).foregroundStyle(.secondary)
                         StarsEditor(rating: item.ann.rating) { lib.setRating($0, for: [item]) }
                     }
                     HStack { LabelPickerRow(current: item.ann.label) { lib.setLabel($0, for: [item]) }; if item.ann.label != .none { Text(item.ann.label.title).font(.caption).foregroundStyle(.secondary) } }
@@ -633,53 +683,53 @@ struct ItemInfo: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
             }
             if !item.isVideo {
-                section("Поворот") {
+                section(tr("Поворот", "Rotation")) {
                     HStack(spacing: 6) {
-                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.help("Ліворуч 90° ([)")
-                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.help("Праворуч 90° (])")
-                        Button { lib.autoOrient(targets: [item]) } label: { Label("Автоповорот", systemImage: "wand.and.stars") }.help("Автоматично визначити орієнтацію (⌥R)")
+                        Button { lib.rotate(by: -90, for: [item]) } label: { Image(systemName: "rotate.left") }.help(tr("Ліворуч 90° ([)", "Left 90° ([)"))
+                        Button { lib.rotate(by: 90, for: [item]) } label: { Image(systemName: "rotate.right") }.help(tr("Праворуч 90° (])", "Right 90° (])"))
+                        Button { lib.autoOrient(targets: [item]) } label: { Label(tr("Автоповорот", "Auto-Orient"), systemImage: "wand.and.stars") }.help(tr("Автоматично визначити орієнтацію (⌥R)", "Auto-detect orientation (⌥R)"))
                         if item.ann.rotation != 0 {
-                            Button("0°") { lib.resetRotation(for: [item]) }.help("Скинути поворот")
+                            Button("0°") { lib.resetRotation(for: [item]) }.help(tr("Скинути поворот", "Reset rotation"))
                         }
                     }.controlSize(.small)
                 }
             }
-            section("Швидке надсилання") {
-                SocialShareRow(items: [item], iconSize: 24)
+            section(tr("Швидке надсилання", "Quick Share")) {
+                SocialShareRow(items: [item])
             }
-            section("Файл") {
-                row("Тип", item.ext + (item.isVideo ? " (Відео)" : (item.isRaw ? " (RAW)" : "")))
-                row("Розмір", Fmt.size(item.fileSize))
-                row("Розміри", item.meta?.dimensions)
+            section(tr("Файл", "File")) {
+                row(tr("Тип", "Type"), item.ext + (item.isVideo ? tr(" (Відео)", " (Video)") : (item.isRaw ? " (RAW)" : "")))
+                row(tr("Розмір", "Size"), Fmt.size(item.fileSize))
+                row(tr("Розміри", "Dimensions"), item.meta?.dimensions)
                 if item.isVideo {
-                    row("Тривалість", item.meta?.durationText)
-                    row("Кадрів/с", item.meta?.frameRate.map { String(format: "%.2f fps", $0) })
-                    row("Кодек", item.meta?.videoCodec)
+                    row(tr("Тривалість", "Duration"), item.meta?.durationText)
+                    row(tr("Кадрів/с", "Frame Rate"), item.meta?.frameRate.map { String(format: "%.2f fps", $0) })
+                    row(tr("Кодек", "Codec"), item.meta?.videoCodec)
                 } else if item.ann.rotation != 0 {
-                    row("Поворот", "\(item.ann.rotation)°")
+                    row(tr("Поворот", "Rotation"), "\(item.ann.rotation)°")
                 }
-                row("Змінено", Fmt.date.string(from: item.modDate))
-                row("Папка", item.url.deletingLastPathComponent().lastPathComponent)
+                row(tr("Змінено", "Modified"), Fmt.formatDate(item.modDate))
+                row(tr("Папка", "Folder"), item.url.deletingLastPathComponent().lastPathComponent)
             }
             if !item.isVideo, let m = item.meta {
-                section("Зйомка") {
-                    row("Дата", m.captureDate.map { Fmt.date.string(from: $0) }); row("Камера", m.camera); row("Об'єктив", m.lens)
-                    row("Витримка", m.shutterText); row("Діафрагма", m.fNumber.map { String(format: "f/%.1f", $0) })
-                    row("ISO", m.iso.map { "\($0)" }); row("Фокусна", m.focalLength.map { String(format: "%.0f мм", $0) })
+                section(tr("Зйомка", "Capture")) {
+                    row(tr("Дата", "Date"), m.captureDate.map { Fmt.formatDate($0) }); row(tr("Камера", "Camera"), m.camera); row(tr("Об'єктив", "Lens"), m.lens)
+                    row(tr("Витримка", "Shutter"), m.shutterText); row(tr("Діафрагма", "Aperture"), m.fNumber.map { String(format: "f/%.1f", $0) })
+                    row("ISO", m.iso.map { "\($0)" }); row(tr("Фокусна", "Focal"), m.focalLength.map { String(format: "%.0f \(tr("мм", "mm"))", $0) })
                 }
             }
-            section("Опис (IPTC)") {
-                row("Підпис", item.ann.caption.isEmpty ? nil : item.ann.caption)
-                row("Ключові слова", item.ann.keywords.isEmpty ? nil : item.ann.keywords.joined(separator: ", "))
-                Button("Редагувати…") { lib.metadataTargets = [item] }.padding(.top, 4)
+            section(tr("Опис (IPTC)", "Description (IPTC)")) {
+                row(tr("Підпис", "Caption"), item.ann.caption.isEmpty ? nil : item.ann.caption)
+                row(tr("Ключові слова", "Keywords"), item.ann.keywords.isEmpty ? nil : item.ann.keywords.joined(separator: ", "))
+                Button(tr("Редагувати…", "Edit…")) { lib.metadataTargets = [item] }.padding(.top, 4)
             }
             HStack(spacing: 6) {
                 if !item.isVideo {
-                    Button("Експорт…") { lib.selection = [item.id]; lib.showExport = true }
+                    Button(tr("Експорт…", "Export…")) { lib.selection = [item.id]; lib.showExport = true }
                 }
-                Menu("Редактор") {
+                Menu(tr("Редактор", "Editor")) {
                     ForEach(EditorFinder.installed()) { ed in Button(ed.name) { EditorFinder.open([item.url], in: ed) } }
-                    Divider(); Button("Вибрати програму…") { EditorFinder.chooseAndOpen([item.url]) }
+                    Divider(); Button(tr("Вибрати програму…", "Choose App…")) { EditorFinder.chooseAndOpen([item.url]) }
                 }
                 Button("Finder") { lib.revealInFinder([item]) }
             }.controlSize(.small)

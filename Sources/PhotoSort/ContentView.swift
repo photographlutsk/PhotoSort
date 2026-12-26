@@ -8,7 +8,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if lib.showSidebar { SidebarView().frame(width: 245); Divider() }
+                if lib.showSidebar && !(lib.isFullscreen && lib.showPreview) { SidebarView().frame(width: 245); Divider() }
                 ZStack {
                     lib.theme.gridBackground.ignoresSafeArea()
                     if lib.folderURL == nil { WelcomeView() }
@@ -23,14 +23,16 @@ struct ContentView: View {
                 }
                 .animation(.easeOut(duration: 0.12), value: lib.showPreview)
                 .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 12).strokeBorder(lib.theme.accent, style: StrokeStyle(lineWidth: 3, dash: [8])).padding(8) } }
-                if lib.showInfo { Divider(); InfoPanel().frame(width: 290) }
+                if lib.showInfo && !(lib.isFullscreen && lib.showPreview) { Divider(); InfoPanel().frame(width: 290) }
             }
-            Divider(); StatusBar()
+            if !(lib.isFullscreen && lib.showPreview) {
+                Divider(); StatusBar()
+            }
         }
         .toolbar { MainToolbar(lib: lib) }
         .tint(lib.theme.accent)
         .preferredColorScheme(lib.theme.colorScheme)
-        .searchable(text: $lib.searchText, placement: .toolbar, prompt: "Ім'я, ключові слова, камера")
+        .searchable(text: $lib.searchText, placement: .toolbar, prompt: tr("Ім'я, ключові слова, камера", "Name, keywords, camera"))
         .navigationTitle(lib.folderURL?.lastPathComponent ?? "PhotoSort")
         .navigationSubtitle(lib.folderURL.map { $0.deletingLastPathComponent().path } ?? "")
         .onAppear {
@@ -40,6 +42,12 @@ struct ContentView: View {
             keyMonitor.start { [weak library] e in library?.handleKey(e) ?? false }
             keyMonitor.startMagnify { [weak library] delta in library?.handleMagnify(delta) ?? false }
             lib.restoreLastFolder()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in
+            lib.handleWindowFullscreenChange(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
+            lib.handleWindowFullscreenChange(false)
         }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
             guard let p = providers.first else { return false }; let library = lib
@@ -65,12 +73,12 @@ struct MainToolbar: ToolbarContent {
     @ObservedObject var lib: Library
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Button { lib.showSidebar.toggle() } label: { Label("Диски й папки", systemImage: "sidebar.left") }
-            Button { lib.openFolderPanel() } label: { Label("Відкрити папку", systemImage: "folder") }
-            Button { lib.showIngest = true } label: { Label("Імпорт з карти", systemImage: "sdcard") }
+            Button { lib.showSidebar.toggle() } label: { Label(tr("Диски й папки", "Sidebar"), systemImage: "sidebar.left") }
+            Button { lib.openFolderPanel() } label: { Label(tr("Відкрити папку", "Open Folder"), systemImage: "folder") }
+            Button { lib.showIngest = true } label: { Label(tr("Імпорт з карти", "Import"), systemImage: "sdcard") }
         }
         ToolbarItem(placement: .principal) {
-            Picker("Режим", selection: Binding(get: { lib.showPreview ? .preview : lib.activeTab }, set: { lib.setTab($0) })) {
+            Picker(tr("Режим", "Mode"), selection: Binding(get: { lib.showPreview ? .preview : lib.activeTab }, set: { lib.setTab($0) })) {
                 ForEach(WorkTab.allCases) { tab in
                     Label(tab.title, systemImage: tab.icon).tag(tab)
                 }
@@ -80,61 +88,87 @@ struct MainToolbar: ToolbarContent {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            Toggle(isOn: Binding(get: { lib.includeSubfolders }, set: { lib.includeSubfolders = $0; lib.reload() })) { Label("Підпапки", systemImage: "square.stack.3d.down.right") }
+            Toggle(isOn: Binding(get: { lib.includeSubfolders }, set: { lib.includeSubfolders = $0; lib.reload() })) { Label(tr("Підпапки", "Subfolders"), systemImage: "square.stack.3d.down.right") }
             Menu {
-                Picker("Сортувати за", selection: $lib.sortKey) { ForEach(SortKey.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
+                Picker(tr("Сортувати за", "Sort By"), selection: $lib.sortKey) { ForEach(SortKey.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
                 Divider()
-                Picker("Порядок", selection: $lib.ascending) { Text("За зростанням").tag(true); Text("За спаданням").tag(false) }.pickerStyle(.inline)
-            } label: { Label("Сортування", systemImage: "arrow.up.arrow.down") }
+                Picker(tr("Порядок", "Order"), selection: $lib.ascending) { Text(tr("За зростанням", "Ascending")).tag(true); Text(tr("За спаданням", "Descending")).tag(false) }.pickerStyle(.inline)
+            } label: { Label(tr("Сортування", "Sort"), systemImage: "arrow.up.arrow.down") }
             Button { lib.toggleStarFilter() } label: {
                 Image(systemName: lib.ratingOnlyActive ? "star.fill" : "star")
                     .foregroundStyle(lib.ratingOnlyActive ? Color.orange : Color.primary)
             }
-            .help(lib.ratingOnlyActive ? "Показати всі файли" : "Тільки фото з зірочками (за рейтингом)")
+            .help(lib.ratingOnlyActive ? tr("Показати всі файли", "Show all files") : tr("Тільки фото з зірочками (за рейтингом)", "Only rated photos"))
             .disabled(lib.folderURL == nil)
             Menu {
-                Picker("Тип медіа", selection: $lib.mediaFilter) { ForEach(MediaFilter.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
-                Picker("Позначки", selection: $lib.tagFilter) { ForEach(TagFilter.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
-                Picker("Рейтинг", selection: $lib.minRating) { Text("Будь-який").tag(0); ForEach(1...5, id: \.self) { r in Text(String(repeating: "★", count: r) + (r < 5 ? " і вище" : "")).tag(r) } }.pickerStyle(.inline)
-                Picker("Мітка", selection: $lib.labelFilter) { Text("Будь-яка").tag(ColorLabel?.none); ForEach(ColorLabel.allCases) { l in Text(l.title).tag(Optional(l)) } }.pickerStyle(.inline)
-                Divider(); Button("Скинути фільтри") { lib.resetFilters() }
-            } label: { Label("Фільтр", systemImage: lib.filterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                Picker(tr("Тип медіа", "Media Type"), selection: $lib.mediaFilter) { ForEach(MediaFilter.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
+                Picker(tr("Позначки", "Tags"), selection: $lib.tagFilter) { ForEach(TagFilter.allCases) { Text($0.title).tag($0) } }.pickerStyle(.inline)
+                Picker(tr("Рейтинг", "Rating"), selection: $lib.minRating) { Text(tr("Будь-який", "Any")).tag(0); ForEach(1...5, id: \.self) { r in Text(String(repeating: "★", count: r) + (r < 5 ? tr(" і вище", "+") : "")).tag(r) } }.pickerStyle(.inline)
+                Picker(tr("Мітка", "Label"), selection: $lib.labelFilter) { Text(tr("Будь-яка", "Any")).tag(ColorLabel?.none); ForEach(ColorLabel.allCases) { l in Text(l.title).tag(Optional(l)) } }.pickerStyle(.inline)
+                Divider(); Button(tr("Скинути фільтри", "Reset Filters")) { lib.resetFilters() }
+            } label: { Label(tr("Фільтр", "Filter"), systemImage: lib.filterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
             HStack(spacing: 4) { Image(systemName: "photo").font(.system(size: 9)); Slider(value: $lib.thumbSize, in: 90...420).frame(width: 90); Image(systemName: "photo").font(.system(size: 14)) }.foregroundStyle(.secondary)
 
-            Menu {
-                Button("Повернути ліворуч 90° ([)") { lib.rotate(by: -90) }.disabled(lib.targetItems.isEmpty)
-                Button("Повернути праворуч 90° (])") { lib.rotate(by: 90) }.disabled(lib.targetItems.isEmpty)
-                Button("Повернути на 180°") { lib.rotate(by: 180) }.disabled(lib.targetItems.isEmpty)
-                Button("Скинути поворот") { lib.resetRotation() }.disabled(lib.targetItems.isEmpty)
-                Divider()
-                Button("Автоповорот вибраних (⌥R)") { lib.autoOrient() }.disabled(lib.targetItems.isEmpty)
-                Button("Автоповорот усієї папки") { lib.autoOrient(allInFolder: true) }.disabled(lib.items.isEmpty)
-                Divider()
-                Toggle("Автоаналіз при відкритті папки", isOn: $lib.autoOrientOnOpen)
-            } label: {
-                Label("Поворот", systemImage: "rotate.right")
+            Button { lib.toggleFullscreen() } label: {
+                Label(tr("Повний екран", "Fullscreen"), systemImage: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
-            .help("Поворот і автоматичний аналіз орієнтації фото")
+            .help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Перегляд на повний екран (F)", "Fullscreen preview (F)"))
+            .disabled(lib.visible.isEmpty)
+
+            Menu {
+                Button(lib.isSlideshowRunning ? tr("Зупинити слайдшоу (S)", "Stop Slideshow (S)") : tr("Запустити слайдшоу (S)", "Start Slideshow (S)")) { lib.toggleSlideshow() }
+                Button(tr("Слайдшоу на весь екран", "Start Fullscreen Slideshow")) { lib.startSlideshow(fullscreen: true) }
+                Divider()
+                ForEach([2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { sec in
+                    Button { lib.slideshowInterval = sec } label: {
+                        let label = "\(Int(sec)) \(tr("с", "s"))"
+                        Text(abs(lib.slideshowInterval - sec) < 0.1 ? "✓ \(label)" : label)
+                    }
+                }
+                Divider()
+                Button { lib.slideshowLoop.toggle() } label: {
+                    Text(lib.slideshowLoop ? tr("✓ Повторювати по колу", "✓ Loop Slideshow") : tr("Повторювати по колу", "Loop Slideshow"))
+                }
+            } label: {
+                Label(tr("Слайдшоу", "Slideshow"), systemImage: lib.isSlideshowRunning ? "pause.circle.fill" : "play.circle")
+            }
+            .help(tr("Слайдшоу (S)", "Slideshow (S)"))
+            .disabled(lib.visible.isEmpty)
+
+            Menu {
+                Button(tr("Повернути ліворуч 90° ([)", "Rotate Left 90° ([)")) { lib.rotate(by: -90) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Повернути праворуч 90° (])", "Rotate Right 90° (])")) { lib.rotate(by: 90) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Повернути на 180°", "Rotate 180°")) { lib.rotate(by: 180) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Скинути поворот", "Reset Rotation")) { lib.resetRotation() }.disabled(lib.targetItems.isEmpty)
+                Divider()
+                Button(tr("Автоповорот вибраних (⌥R)", "Auto-Orient Selected (⌥R)")) { lib.autoOrient() }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Автоповорот усієї папки", "Auto-Orient Whole Folder")) { lib.autoOrient(allInFolder: true) }.disabled(lib.items.isEmpty)
+                Divider()
+                Toggle(tr("Автоаналіз при відкритті папки", "Auto-analyze on folder open"), isOn: $lib.autoOrientOnOpen)
+            } label: {
+                Label(tr("Поворот", "Rotate"), systemImage: "rotate.right")
+            }
+            .help(tr("Поворот і автоматичний аналіз орієнтації фото", "Rotate and auto-orient photos"))
             .disabled(lib.folderURL == nil)
 
             Menu {
-                Button("Вибрати всі позначені (\(lib.taggedCount))") { lib.selectTagged() }.disabled(lib.taggedCount == 0)
-                Button("Копіювати позначені в папку…") { lib.transfer(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
-                Button("Перемістити позначені в папку…") { lib.transfer(taggedOnly: true, move: true) }.disabled(lib.taggedCount == 0)
-                Button("Нова папка з позначених…") { lib.newFolderFromSelection(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
+                Button(tr("Вибрати всі позначені (\(lib.taggedCount))", "Select All Tagged (\(lib.taggedCount))")) { lib.selectTagged() }.disabled(lib.taggedCount == 0)
+                Button(tr("Копіювати позначені в папку…", "Copy Tagged to Folder…")) { lib.transfer(taggedOnly: true, move: false) }.disabled(lib.taggedCount == 0)
+                Button(tr("Перемістити позначені в папку…", "Move Tagged to Folder…")) { lib.transfer(taggedOnly: true, move: true) }.disabled(lib.taggedCount == 0)
+                Button(tr("Нова папка з позначених…", "New Folder from Tagged…")) { lib.newFolderFromSelection(taggedOnly: true) }.disabled(lib.taggedCount == 0)
                 Divider()
-                Button("Копіювати у буфер (⌘C)") { lib.copyToClipboard() }.disabled(lib.targetItems.isEmpty)
-                Button("Копіювати вибрані в папку…") { lib.transfer(taggedOnly: false, move: false) }.disabled(lib.targetItems.isEmpty)
-                Button("Перемістити вибрані в папку…") { lib.transfer(taggedOnly: false, move: true) }.disabled(lib.targetItems.isEmpty)
-                Button("Нова папка з вибраних…") { lib.newFolderFromSelection(taggedOnly: false, move: false) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Копіювати у буфер (⌘C)", "Copy to Clipboard (⌘C)")) { lib.copyToClipboard() }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Копіювати вибрані в папку…", "Copy Selected to Folder…")) { lib.transfer(taggedOnly: false, move: false) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Перемістити вибрані в папку…", "Move Selected to Folder…")) { lib.transfer(taggedOnly: false, move: true) }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Нова папка з вибраних…", "New Folder from Selected…")) { lib.newFolderFromSelection(taggedOnly: false) }.disabled(lib.targetItems.isEmpty)
                 Divider()
-                Button("Експорт…") { lib.showExport = true }
-                Button("Метадані…") { lib.metadataTargets = lib.targetItems }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Експорт…", "Export…")) { lib.showExport = true }
+                Button(tr("Метадані…", "Metadata…")) { lib.metadataTargets = lib.targetItems }.disabled(lib.targetItems.isEmpty)
                 Divider()
-                Button("Вибрати всі (⌘A)") { lib.selectAll() }
-                Button("Інвертувати вибір") { lib.invertSelection() }
-                Button("Зняти всі позначки (\(lib.taggedCount))") { lib.clearAllTags() }.disabled(lib.taggedCount == 0)
-            } label: { Label("Дії", systemImage: "ellipsis.circle") }.disabled(lib.folderURL == nil)
+                Button(tr("Вибрати всі (⌘A)", "Select All (⌘A)")) { lib.selectAll() }
+                Button(tr("Інвертувати вибір", "Invert Selection")) { lib.invertSelection() }
+                Button(tr("Зняти всі позначки (\(lib.taggedCount))", "Clear All Tags (\(lib.taggedCount))")) { lib.clearAllTags() }.disabled(lib.taggedCount == 0)
+            } label: { Label(tr("Дії", "Actions"), systemImage: "ellipsis.circle") }.disabled(lib.folderURL == nil)
 
             Menu {
                 ForEach(AppTheme.allCases) { t in
@@ -143,21 +177,32 @@ struct MainToolbar: ToolbarContent {
                     }
                 }
             } label: {
-                Label("Тема", systemImage: "paintpalette")
+                Label(tr("Тема", "Theme"), systemImage: "paintpalette")
             }
-            .help("Вибір теми оформлення")
+            .help(tr("Вибір теми оформлення", "Choose theme"))
+
+            Menu {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button { lib.language = lang } label: {
+                        Text(lib.language == lang ? "✓ \(lang.title)" : lang.title)
+                    }
+                }
+            } label: {
+                Label(lib.language.shortCode, systemImage: "globe")
+            }
+            .help(tr("Мова інтерфейсу (Українська / English)", "Interface language (Ukrainian / English)"))
 
             Button { lib.showSharePopover.toggle() } label: {
-                Label("Поділитися", systemImage: "paperplane")
+                Label(tr("Поділитися", "Share"), systemImage: "paperplane")
             }
             .disabled(lib.folderURL == nil)
             .popover(isPresented: $lib.showSharePopover, arrowEdge: .bottom) {
                 SharePopoverView(isPresented: $lib.showSharePopover)
                     .environmentObject(lib)
             }
-            .help("Поділитися через AirDrop, Повідомлення, Пошту…")
+            .help(tr("Поділитися через AirDrop, Повідомлення, Пошту…", "Share via AirDrop, Messages, Mail…"))
 
-            Button { lib.showInfo.toggle() } label: { Label("Інформація", systemImage: "sidebar.right") }
+            Button { lib.showInfo.toggle() } label: { Label(tr("Інформація", "Inspector"), systemImage: "sidebar.right") }
         }
     }
 }
@@ -168,10 +213,10 @@ struct WelcomeView: View {
         VStack(spacing: 18) {
             Image(systemName: "photo.stack").font(.system(size: 64, weight: .light)).foregroundStyle(.secondary)
             Text("PhotoSort").font(.largeTitle.weight(.semibold))
-            Text("Оберіть диск чи папку зліва або перетягніть папку у це вікно").foregroundStyle(.secondary)
+            Text(tr("Оберіть диск чи папку зліва або перетягніть папку у це вікно", "Choose a drive or folder on the left, or drag a folder into this window")).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Button { lib.openFolderPanel() } label: { Label("Відкрити папку", systemImage: "folder") }.controlSize(.large).buttonStyle(.borderedProminent)
-                Button { lib.showIngest = true } label: { Label("Імпорт з карти пам'яті", systemImage: "sdcard") }.controlSize(.large)
+                Button { lib.openFolderPanel() } label: { Label(tr("Відкрити папку", "Open Folder"), systemImage: "folder") }.controlSize(.large).buttonStyle(.borderedProminent)
+                Button { lib.showIngest = true } label: { Label(tr("Імпорт з карти пам'яті", "Import from Memory Card"), systemImage: "sdcard") }.controlSize(.large)
             }
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity).background(lib.theme.gridBackground)
     }
@@ -183,12 +228,12 @@ struct EmptyStateView: View {
         VStack(spacing: 12) {
             Image(systemName: lib.accessError != nil ? "lock.shield" : "photo.on.rectangle.angled").font(.system(size: 44, weight: .light)).foregroundStyle(.secondary)
             if let err = lib.accessError {
-                Text("Немає доступу до папки").font(.title3); Text(err).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                Button("Відкрити налаштування доступу") { lib.openPrivacySettings() }.buttonStyle(.borderedProminent)
+                Text(tr("Немає доступу до папки", "No Access to Folder")).font(.title3); Text(err).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                Button(tr("Відкрити налаштування доступу", "Open Privacy Settings")) { lib.openPrivacySettings() }.buttonStyle(.borderedProminent)
             } else {
-                Text(lib.items.isEmpty ? "У папці немає фото чи відео" : "Жоден файл не відповідає фільтру").font(.title3)
-                if !lib.items.isEmpty { Button("Скинути фільтри") { lib.resetFilters() } }
-                else if !lib.includeSubfolders { Button("Шукати в підпапках") { lib.includeSubfolders = true; lib.reload() } }
+                Text(lib.items.isEmpty ? tr("У папці немає фото чи відео", "No photos or videos in this folder") : tr("Жоден файл не відповідає фільтру", "No files match the current filter")).font(.title3)
+                if !lib.items.isEmpty { Button(tr("Скинути фільтри", "Reset Filters")) { lib.resetFilters() } }
+                else if !lib.includeSubfolders { Button(tr("Шукати в підпапках", "Search Subfolders")) { lib.includeSubfolders = true; lib.reload() } }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(lib.theme.gridBackground)
     }
@@ -199,17 +244,17 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 10) {
             if lib.folderURL != nil {
-                Text("Файлів: \(lib.visible.count)" + (lib.visible.count != lib.items.count ? " з \(lib.items.count)" : ""))
+                Text(tr("Файлів: \(lib.visible.count)", "Files: \(lib.visible.count)") + (lib.visible.count != lib.items.count ? tr(" з \(lib.items.count)", " of \(lib.items.count)") : ""))
                 if lib.videoCount > 0 {
-                    Text("Відео: \(lib.videoCount)")
+                    Text(tr("Відео: \(lib.videoCount)", "Videos: \(lib.videoCount)"))
                 }
-                Text("Вибрано: \(lib.selection.count)")
+                Text(tr("Вибрано: \(lib.selection.count)", "Selected: \(lib.selection.count)"))
                 if lib.taggedCount > 0 {
                     Divider().frame(height: 14)
-                    Button { lib.selectTagged() } label: { Label("Вибрати позначені (\(lib.taggedCount))", systemImage: "checkmark.square.fill") }.buttonStyle(.borderedProminent).controlSize(.small).fixedSize()
-                    Button("Копіювати в…") { lib.transfer(taggedOnly: true, move: false) }.controlSize(.small).fixedSize()
-                    Button("Перемістити в…") { lib.transfer(taggedOnly: true, move: true) }.controlSize(.small).fixedSize()
-                    Button("Нова папка…") { lib.newFolderFromSelection(taggedOnly: true, move: false) }.controlSize(.small).fixedSize()
+                    Button { lib.selectTagged() } label: { Label(tr("Вибрати позначені (\(lib.taggedCount))", "Select Tagged (\(lib.taggedCount))"), systemImage: "checkmark.square.fill") }.buttonStyle(.borderedProminent).controlSize(.small).fixedSize()
+                    Button(tr("Копіювати в…", "Copy to…")) { lib.transfer(taggedOnly: true, move: false) }.controlSize(.small).fixedSize()
+                    Button(tr("Перемістити в…", "Move to…")) { lib.transfer(taggedOnly: true, move: true) }.controlSize(.small).fixedSize()
+                    Button(tr("Нова папка…", "New Folder…")) { lib.newFolderFromSelection(taggedOnly: true) }.controlSize(.small).fixedSize()
                 }
             }
             Spacer(minLength: 8)
