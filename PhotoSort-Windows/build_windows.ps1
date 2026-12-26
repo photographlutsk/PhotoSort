@@ -93,6 +93,7 @@ New-Item -ItemType Directory -Path $installersDir -Force | Out-Null
 Copy-Item $cerPath (Join-Path $installersDir "PhotoSort-LocalCert.cer") -Force
 Copy-Item (Join-Path $PSScriptRoot "certs\Install-Certificate.cmd") (Join-Path $installersDir "Install-Certificate.cmd") -Force
 Copy-Item (Join-Path $PSScriptRoot "certs\Uninstall-Certificate.cmd") (Join-Path $installersDir "Uninstall-Certificate.cmd") -Force
+Copy-Item (Join-Path $PSScriptRoot "Force-Uninstall-PhotoSort.bat") (Join-Path $installersDir "Force-Uninstall-PhotoSort.bat") -Force
 
 # 5. Компіляція інсталятора Inno Setup (якщо встановлено)
 if (-not $SkipInstaller) {

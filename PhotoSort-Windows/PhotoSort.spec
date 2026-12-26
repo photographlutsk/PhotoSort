@@ -13,6 +13,7 @@ for rel, dest in [
     ("certs/PhotoSort-LocalCert.cer", "certs"),
     ("certs/Install-Certificate.cmd", "certs"),
     ("certs/Uninstall-Certificate.cmd", "certs"),
+    ("Force-Uninstall-PhotoSort.bat", "."),
 ]:
     full = spec_dir / rel
     if full.exists():
