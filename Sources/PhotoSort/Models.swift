@@ -225,6 +225,21 @@ enum Fmt {
     static func formatDate(_ d: Date) -> String {
         (AppLanguage.current == .uk ? dateUK : dateEN).string(from: d)
     }
-    static let bytes: ByteCountFormatter = { let f = ByteCountFormatter(); f.countStyle = .file; return f }()
-    static func size(_ b: Int64) -> String { bytes.string(fromByteCount: b) }
+    static func size(_ b: Int64) -> String {
+        let val = Double(max(0, b))
+        let isUK = AppLanguage.current == .uk
+        let units = isUK ? ["Б", "КБ", "МБ", "ГБ", "ТБ"] : ["B", "KB", "MB", "GB", "TB"]
+        if val < 1024 {
+            return "\(Int(val)) \(units[0])"
+        }
+        var num = val / 1024.0
+        var idx = 1
+        while num >= 1024.0 && idx < units.count - 1 {
+            num /= 1024.0
+            idx += 1
+        }
+        let fmt = idx >= 3 ? String(format: "%.2f", num) : String(format: "%.1f", num)
+        let localized = isUK ? fmt.replacingOccurrences(of: ".", with: ",") : fmt
+        return "\(localized) \(units[idx])"
+    }
 }

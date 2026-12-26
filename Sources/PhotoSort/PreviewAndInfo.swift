@@ -15,38 +15,86 @@ struct PreviewView: View {
         return ImageLoader.rotatedImage(img, degrees: item.ann.rotation)
     }
 
+    private var slideshowTransitionStyle: AnyTransition {
+        switch lib.slideshowTransition {
+        case .fade:
+            return .opacity
+        case .slide:
+            return .asymmetric(
+                insertion: .move(edge: .trailing).combined(with: .opacity),
+                removal: .move(edge: .leading).combined(with: .opacity)
+            )
+        case .none:
+            return .identity
+        }
+    }
+
     var body: some View {
         ZStack {
-            Color(white: 0.08)
+            (lib.isFullscreen ? Color.black : Color(white: 0.08)).ignoresSafeArea()
             if let item = lib.focusedItem, item.isVideo {
                 VideoPreviewContainer(item: item)
-                    .padding(.horizontal, 24).padding(.top, 36).padding(.bottom, 108)
+                    .padding(.horizontal, lib.isFullscreen ? 0 : 24)
+                    .padding(.top, lib.isFullscreen ? 0 : 36)
+                    .padding(.bottom, lib.isFullscreen ? 0 : 108)
             } else if let base = fullImage ?? image {
                 let display = rotated(base, item: lib.focusedItem)
-                ZoomableImageView(
-                    image: display,
-                    itemID: lib.focusID,
-                    rotation: lib.focusedItem?.ann.rotation ?? 0,
-                    targetZoom: lib.zoomScale,
-                    zoomCommandVersion: lib.zoomCommandVersion,
-                    isFullscreen: lib.isFullscreen,
-                    onMagnificationChanged: { mag in
-                        lib.syncZoomFromScrollView(mag)
-                    },
-                    onSwipe: { delta in
-                        lib.moveFocus(by: delta)
+                if lib.isSlideshowRunning && !lib.zoomed {
+                    ZStack {
+                        Image(nsImage: display)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .id(shownURL)
+                            .transition(slideshowTransitionStyle)
                     }
-                )
-                .overlay(alignment: .topLeading) {
-                    if loadingFull && fullImage == nil {
-                        ProgressView().controlSize(.small).tint(.white).padding(16)
+                    .ignoresSafeArea()
+                    .animation(lib.slideshowTransition == .none ? nil : .easeInOut(duration: 0.65), value: shownURL)
+                    .overlay(alignment: .topLeading) {
+                        if loadingFull && fullImage == nil && !lib.isFullscreen {
+                            ProgressView().controlSize(.small).tint(.white).padding(16)
+                        }
+                    }
+                } else {
+                    ZoomableImageView(
+                        image: display,
+                        itemID: lib.focusID,
+                        rotation: lib.focusedItem?.ann.rotation ?? 0,
+                        targetZoom: lib.zoomScale,
+                        zoomCommandVersion: lib.zoomCommandVersion,
+                        isFullscreen: lib.isFullscreen,
+                        onMagnificationChanged: { mag in
+                            lib.syncZoomFromScrollView(mag)
+                        },
+                        onSwipe: { delta in
+                            lib.moveFocus(by: delta)
+                        }
+                    )
+                    .ignoresSafeArea()
+                    .overlay(alignment: .topLeading) {
+                        if loadingFull && fullImage == nil && !lib.isFullscreen {
+                            ProgressView().controlSize(.small).tint(.white).padding(16)
+                        }
                     }
                 }
             } else {
                 ProgressView().controlSize(.large).tint(.white)
             }
 
-            if let item = lib.focusedItem {
+            if lib.isFullscreen {
+                VStack {
+                    Spacer()
+                    Color.clear
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            lib.fullscreenHUDVisible = hovering
+                        }
+                }
+            }
+
+            if let item = lib.focusedItem, (!lib.isFullscreen || lib.fullscreenHUDVisible) {
                 VStack {
                     HStack(spacing: 10) {
                         if lib.isSlideshowRunning {
@@ -64,15 +112,21 @@ struct PreviewView: View {
                             Image(systemName: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left.circle.fill" : "arrow.up.left.and.arrow.down.right.circle.fill")
                                 .font(.system(size: 22)).foregroundStyle(.white.opacity(0.8))
                         }.buttonStyle(.plain).help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Повний екран (F)", "Fullscreen (F)"))
-                        Button { lib.setTab(.grid) } label: {
+                        Button { if lib.isFullscreen { lib.exitFullscreen() } else { lib.setTab(.grid) } } label: {
                             Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.75))
                         }.buttonStyle(.plain).help(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
                     }.padding(14)
                     Spacer()
-                    PreviewHUD(item: item, index: (lib.focusedIndex ?? 0) + 1, total: lib.visible.count).padding(.bottom, 14)
+                    PreviewHUD(item: item, index: (lib.focusedIndex ?? 0) + 1, total: lib.visible.count)
+                        .padding(.bottom, 14)
+                        .onHover { hovering in
+                            if lib.isFullscreen { lib.fullscreenHUDVisible = hovering }
+                        }
                 }
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: lib.fullscreenHUDVisible)
         .contextMenu {
             if let item = lib.focusedItem {
                 PhotoContextMenu(item: item)
@@ -219,8 +273,8 @@ private final class SmoothZoomScrollView: NSScrollView {
     }
 
     private func updateCanvasFitFrame(aspect: CGFloat, forceCenter: Bool) {
-        let padX: CGFloat = isFullscreen ? 16 : 48
-        let padY: CGFloat = isFullscreen ? 96 : 132
+        let padX: CGFloat = isFullscreen ? 0 : 48
+        let padY: CGFloat = isFullscreen ? 0 : 132
         let availW = max(100, bounds.width - padX)
         let availH = max(100, bounds.height - padY)
         let fitW: CGFloat
@@ -535,6 +589,14 @@ struct PreviewHUD: View {
                         Divider()
                         Button { lib.slideshowLoop.toggle() } label: {
                             Text(lib.slideshowLoop ? tr("✓ По колу", "✓ Loop") : tr("По колу", "Loop"))
+                        }
+                        Divider()
+                        Menu(tr("Перехід", "Transition")) {
+                            ForEach(SlideshowTransition.allCases) { t in
+                                Button { lib.slideshowTransition = t } label: {
+                                    Text(lib.slideshowTransition == t ? "✓ \(t.title)" : t.title)
+                                }
+                            }
                         }
                     } label: {
                         Text("\(Int(lib.slideshowInterval.rounded()))\(tr("с", "s"))").font(.caption.bold())

@@ -16,11 +16,11 @@ VSVersionInfo(
         StringTable(
           '042204b0',
           [
-            StringStruct('CompanyName', 'PhotoSort'),
+            StringStruct('CompanyName', 'Volodymyr Yakovliev'),
             StringStruct('FileDescription', 'PhotoSort — Швидкий відбір фото для Windows'),
             StringStruct('FileVersion', '1.2.0.0'),
             StringStruct('InternalName', 'PhotoSort'),
-            StringStruct('LegalCopyright', '© 2026 PhotoSort'),
+            StringStruct('LegalCopyright', '© 2026 Volodymyr Yakovliev'),
             StringStruct('OriginalFilename', 'PhotoSort.exe'),
             StringStruct('ProductName', 'PhotoSort'),
             StringStruct('ProductVersion', '1.2.0.0')

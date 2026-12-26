@@ -48,6 +48,6 @@
     <key>NSNetworkVolumesUsageDescription</key>
     <string>PhotoSort потрібен доступ до мережевого диска з фото.</string>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026 PhotoSort</string>
+    <string>© 2026 Володимир Яковлєв (Volodymyr Yakovliev)</string>
 </dict>
 </plist>

@@ -8,6 +8,9 @@ struct PhotoSortApp: App {
     var body: some Scene {
         Window("PhotoSort", id: "main") { ContentView().environmentObject(lib).frame(minWidth: 960, minHeight: 620) }
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button(tr("Про PhotoSort", "About PhotoSort")) { lib.showAbout = true }
+            }
             CommandGroup(replacing: .appSettings) {
                 Button(tr("Гарячі клавіші…", "Keyboard Shortcuts…")) { lib.showShortcuts = true }.keyboardShortcut(",", modifiers: .command)
                 Menu(tr("Мова / Language", "Language")) {
@@ -51,6 +54,14 @@ struct PhotoSortApp: App {
                     Divider()
                     Button { lib.slideshowLoop.toggle() } label: {
                         Text(lib.slideshowLoop ? tr("✓ Повторювати по колу", "✓ Loop Slideshow") : tr("Повторювати по колу", "Loop Slideshow"))
+                    }
+                    Divider()
+                    Menu(tr("Перехід", "Transition")) {
+                        ForEach(SlideshowTransition.allCases) { t in
+                            Button { lib.slideshowTransition = t } label: {
+                                Text(lib.slideshowTransition == t ? "✓ \(t.title)" : t.title)
+                            }
+                        }
                     }
                 }
                 Divider()

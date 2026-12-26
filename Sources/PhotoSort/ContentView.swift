@@ -30,6 +30,7 @@ struct ContentView: View {
             }
         }
         .toolbar { MainToolbar(lib: lib) }
+        .toolbar(lib.isFullscreen && lib.showPreview ? .hidden : .visible)
         .tint(lib.theme.accent)
         .preferredColorScheme(lib.theme.colorScheme)
         .searchable(text: $lib.searchText, placement: .toolbar, prompt: tr("Ім'я, ключові слова, камера", "Name, keywords, camera"))
@@ -38,6 +39,7 @@ struct ContentView: View {
         .onAppear {
             ImageLoader.updateScreenScale()
             lib.theme.applySystemAppearance()
+            AppLanguage.applySystemMenuLanguage(lib.language)
             let library = lib
             keyMonitor.start { [weak library] e in library?.handleKey(e) ?? false }
             keyMonitor.startMagnify { [weak library] delta in library?.handleMagnify(delta) ?? false }
@@ -63,6 +65,7 @@ struct ContentView: View {
         .sheet(isPresented: $lib.showIngest) { IngestView() }
         .sheet(isPresented: $lib.showExport) { ExportView(isEmbedded: false) }
         .sheet(isPresented: $lib.showShortcuts) { ShortcutsSettingsView(shortcuts: lib.shortcuts) }
+        .sheet(isPresented: $lib.showAbout) { AboutView().environmentObject(lib) }
         .sheet(isPresented: Binding(get: { lib.metadataTargets != nil }, set: { if !$0 { lib.metadataTargets = nil } })) {
             if let t = lib.metadataTargets { MetadataEditorView(targets: t) }
         }
@@ -128,6 +131,14 @@ struct MainToolbar: ToolbarContent {
                 Divider()
                 Button { lib.slideshowLoop.toggle() } label: {
                     Text(lib.slideshowLoop ? tr("✓ Повторювати по колу", "✓ Loop Slideshow") : tr("Повторювати по колу", "Loop Slideshow"))
+                }
+                Divider()
+                Menu(tr("Перехід", "Transition")) {
+                    ForEach(SlideshowTransition.allCases) { t in
+                        Button { lib.slideshowTransition = t } label: {
+                            Text(lib.slideshowTransition == t ? "✓ \(t.title)" : t.title)
+                        }
+                    }
                 }
             } label: {
                 Label(tr("Слайдшоу", "Slideshow"), systemImage: lib.isSlideshowRunning ? "pause.circle.fill" : "play.circle")
@@ -218,7 +229,37 @@ struct WelcomeView: View {
                 Button { lib.openFolderPanel() } label: { Label(tr("Відкрити папку", "Open Folder"), systemImage: "folder") }.controlSize(.large).buttonStyle(.borderedProminent)
                 Button { lib.showIngest = true } label: { Label(tr("Імпорт з карти пам'яті", "Import from Memory Card"), systemImage: "sdcard") }.controlSize(.large)
             }
+            Text(tr("Автор програми: \(AppLanguage.authorUK)", "Author: \(AppLanguage.authorEN)"))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 8)
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity).background(lib.theme.gridBackground)
+    }
+}
+
+struct AboutView: View {
+    @EnvironmentObject var lib: Library
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 12) {
+            if let icon = NSApp.applicationIconImage {
+                Image(nsImage: icon).resizable().frame(width: 72, height: 72)
+            } else {
+                Image(systemName: "photo.stack").font(.system(size: 56)).foregroundStyle(lib.theme.accent)
+            }
+            Text("PhotoSort").font(.title2.bold())
+            Text(tr("Версія 1.2.0", "Version 1.2.0")).font(.callout).foregroundStyle(.secondary)
+            Divider().padding(.vertical, 2)
+            Text(tr("Автор програми: \(AppLanguage.authorUK)", "Author: \(AppLanguage.authorEN)"))
+                .font(.body.weight(.semibold))
+            Text("© 2026 \(AppLanguage.author)")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(tr("Закрити", "Close")) { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .padding(.top, 6)
+        }
+        .padding(24)
+        .frame(width: 340)
     }
 }
 

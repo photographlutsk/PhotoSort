@@ -35,7 +35,8 @@ from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
 
 from PySide6.QtCore import (
     Qt, QSize, QRect, QRectF, QPoint, QPointF, QRunnable, QThreadPool,
-    QObject, Signal, QUrl, QMimeData, QSettings, QEvent, QTimer, QLocale
+    QObject, Signal, QUrl, QMimeData, QSettings, QEvent, QTimer, QLocale,
+    QVariantAnimation, QEasingCurve
 )
 from PySide6.QtGui import (
     QGuiApplication, QPixmap, QImage, QIcon, QColor, QPainter, QPainterPath,
@@ -75,6 +76,8 @@ except ImportError:
 APP_VERSION = "1.2.0"
 APP_ID = "ua.photosort.app"
 LOCAL_CERT_SUBJECT = "PhotoSort Local Code Signing"
+APP_AUTHOR_UK = "Володимир Яковлєв"
+APP_AUTHOR_EN = "Volodymyr Yakovliev"
 CURRENT_LANG = "uk"
 
 
@@ -1149,7 +1152,7 @@ class ExportWorker(QRunnable):
                     ok += 1
             except Exception:
                 failed += 1
-            self.signals.progress.emit(i, total, "Експорт")
+            self.signals.progress.emit(i, total, tr("Експорт", "Export"))
         self.signals.finished.emit(ok, failed, total, self.dest.name)
 
 
@@ -1165,9 +1168,24 @@ class SmoothZoomView(QGraphicsView):
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
+        self._prev_pix_item = QGraphicsPixmapItem()
+        self._prev_pix_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self._prev_pix_item.setZValue(0)
+        self._prev_pix_item.setVisible(False)
+        self._scene.addItem(self._prev_pix_item)
+
         self._pix_item = QGraphicsPixmapItem()
         self._pix_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self._pix_item.setZValue(1)
         self._scene.addItem(self._pix_item)
+
+        self._fade_anim = QVariantAnimation(self)
+        self._fade_anim.setDuration(650)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.valueChanged.connect(self._on_fade_step)
+        self._fade_anim.finished.connect(self._on_fade_done)
 
         self.setBackgroundBrush(QColor("#141414"))
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -1181,8 +1199,40 @@ class SmoothZoomView(QGraphicsView):
         self._zoom = 1.0
         self._last_swipe_ts = 0.0
 
-    def set_pixmap(self, pm: QPixmap, reset: bool = True) -> None:
+    def _on_fade_step(self, val) -> None:
+        a = float(val)
+        self._pix_item.setOpacity(a)
+        self._prev_pix_item.setOpacity(1.0 - a)
+
+    def _on_fade_done(self) -> None:
+        self._prev_pix_item.setVisible(False)
+        self._prev_pix_item.setPixmap(QPixmap())
+        self._pix_item.setOpacity(1.0)
+
+    def set_pixmap(self, pm: QPixmap, reset: bool = True, crossfade: bool = False) -> None:
+        self._fade_anim.stop()
+        old_pm = self._pix_item.pixmap()
+        if crossfade and not old_pm.isNull() and not pm.isNull():
+            self._prev_pix_item.setPixmap(old_pm)
+            self._prev_pix_item.setPos(
+                (pm.width() - old_pm.width()) / 2.0,
+                (pm.height() - old_pm.height()) / 2.0,
+            )
+            self._prev_pix_item.setOpacity(1.0)
+            self._prev_pix_item.setVisible(True)
+            self._pix_item.setPixmap(pm)
+            self._pix_item.setPos(0, 0)
+            self._pix_item.setOpacity(0.0)
+            self._scene.setSceneRect(QRectF(pm.rect()))
+            if reset:
+                self.fit_to_view()
+            self._fade_anim.start()
+            return
+        self._prev_pix_item.setVisible(False)
+        self._prev_pix_item.setPixmap(QPixmap())
         self._pix_item.setPixmap(pm)
+        self._pix_item.setPos(0, 0)
+        self._pix_item.setOpacity(1.0)
         self._scene.setSceneRect(QRectF(pm.rect()))
         if reset:
             self.fit_to_view()
@@ -1762,6 +1812,12 @@ class CertificateDialog(QDialog):
         header.setFont(font)
         layout.addWidget(header)
 
+        author_lbl = QLabel(tr(f"Автор програми: {APP_AUTHOR_UK}  •  © 2026 {APP_AUTHOR_UK}", f"Author: {APP_AUTHOR_EN}  •  © 2026 {APP_AUTHOR_EN}"))
+        author_font = author_lbl.font()
+        author_font.setBold(True)
+        author_lbl.setFont(author_font)
+        layout.addWidget(author_lbl)
+
         raw_status = "rawpy (LibRaw)" if rawpy is not None else tr("вбудований pure-Python екстрактор JPEG-прев'ю", "built-in pure-Python JPEG preview extractor")
         heif_status = tr("увімкнено", "enabled") if "pillow_heif" in sys.modules else tr("недоступно", "unavailable")
         layout.addWidget(QLabel(tr(f"RAW-рушій: {raw_status}\nHEIC/HEIF: {heif_status}", f"RAW engine: {raw_status}\nHEIC/HEIF: {heif_status}")))
@@ -1824,9 +1880,9 @@ class CertificateDialog(QDialog):
         try:
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", params, None, 1)
             if rc <= 32:
-                QMessageBox.warning(self, "Сертифікат", f"Не вдалося запустити встановлення (код {rc}).")
+                QMessageBox.warning(self, tr("Сертифікат", "Certificate"), tr(f"Не вдалося запустити встановлення (код {rc}).", f"Could not start installation (code {rc})."))
         except Exception as e:
-            QMessageBox.warning(self, "Сертифікат", f"Помилка запуску UAC:\n{e}")
+            QMessageBox.warning(self, tr("Сертифікат", "Certificate"), tr(f"Помилка запуску UAC:\n{e}", f"UAC launch error:\n{e}"))
         self._refresh_status()
 
     def _open_cert_folder(self) -> None:
@@ -1882,8 +1938,15 @@ class PhotoSortWindow(QMainWindow):
 
         self.is_fullscreen = False
         self._saved_panels = (True, True)
+        self._fullscreen_hud_visible = False
+        self._hud_hide_timer = QTimer(self)
+        self._hud_hide_timer.setSingleShot(True)
+        self._hud_hide_timer.setInterval(2500)
+        self._hud_hide_timer.timeout.connect(self._auto_hide_fullscreen_hud)
         self.slideshow_active = False
         self.slideshow_interval_sec = max(1, min(60, int(self.settings.value("slideshowInterval", 3))))
+        saved_tr = str(self.settings.value("slideshowTransition", "fade"))
+        self.slideshow_transition = saved_tr if saved_tr in ("fade", "none") else "fade"
         loop_val = self.settings.value("slideshowLoop", True)
         self.slideshow_loop = loop_val if isinstance(loop_val, bool) else str(loop_val).lower() not in ("false", "0")
         self.slideshow_timer = QTimer(self)
@@ -2183,6 +2246,9 @@ class PhotoSortWindow(QMainWindow):
         pv_grid.setSpacing(0)
 
         self.zoom_view = SmoothZoomView()
+        self.zoom_view.setMouseTracking(True)
+        self.zoom_view.viewport().setMouseTracking(True)
+        self.zoom_view.viewport().installEventFilter(self)
         self.zoom_view.zoomChanged.connect(self._on_zoom_changed)
         self.zoom_view.swipeRequested.connect(self._step_preview)
         self.zoom_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -2271,27 +2337,27 @@ class PhotoSortWindow(QMainWindow):
         hud_row1.addWidget(self.hud_index)
 
         hud_row1.addWidget(self._hud_sep())
-        btn_hrl = self._make_hud_btn("Повернути ліворуч 90° ([)", "rotate_left")
-        btn_hrl.clicked.connect(lambda: self.rotate_selected(-90))
-        btn_hrr = self._make_hud_btn("Повернути праворуч 90° (])", "rotate_right")
-        btn_hrr.clicked.connect(lambda: self.rotate_selected(90))
-        btn_hau = self._make_hud_btn("Автоповорот (Alt+R)", "wand")
-        btn_hau.clicked.connect(self.auto_orient_selected)
-        hud_row1.addWidget(btn_hrl)
-        hud_row1.addWidget(btn_hrr)
-        hud_row1.addWidget(btn_hau)
+        self.btn_hrl = self._make_hud_btn(tr("Повернути ліворуч 90° ([)", "Rotate left 90° ([)"), "rotate_left")
+        self.btn_hrl.clicked.connect(lambda: self.rotate_selected(-90))
+        self.btn_hrr = self._make_hud_btn(tr("Повернути праворуч 90° (])", "Rotate right 90° (])"), "rotate_right")
+        self.btn_hrr.clicked.connect(lambda: self.rotate_selected(90))
+        self.btn_hau = self._make_hud_btn(tr("Автоповорот (Alt+R)", "Auto-orient (Alt+R)"), "wand")
+        self.btn_hau.clicked.connect(self.auto_orient_selected)
+        hud_row1.addWidget(self.btn_hrl)
+        hud_row1.addWidget(self.btn_hrr)
+        hud_row1.addWidget(self.btn_hau)
 
         hud_row1.addWidget(self._hud_sep())
-        btn_zo = self._make_hud_btn("Зменшити (-)", "zoom_out")
-        btn_zo.clicked.connect(lambda: self.zoom_view.set_zoom(self.zoom_view._zoom / 1.35))
-        self.hud_zoom_btn = QPushButton("Вмістити")
+        self.btn_zo = self._make_hud_btn(tr("Зменшити (-)", "Zoom out (-)"), "zoom_out")
+        self.btn_zo.clicked.connect(lambda: self.zoom_view.set_zoom(self.zoom_view._zoom / 1.35))
+        self.hud_zoom_btn = QPushButton(tr("Вмістити", "Fit"))
         self.hud_zoom_btn.setObjectName("HudPill")
         self.hud_zoom_btn.clicked.connect(self.toggle_zoom_preview)
-        btn_zi = self._make_hud_btn("Збільшити (+)", "zoom_in")
-        btn_zi.clicked.connect(lambda: self.zoom_view.set_zoom(self.zoom_view._zoom * 1.35))
-        hud_row1.addWidget(btn_zo)
+        self.btn_zi = self._make_hud_btn(tr("Збільшити (+)", "Zoom in (+)"), "zoom_in")
+        self.btn_zi.clicked.connect(lambda: self.zoom_view.set_zoom(self.zoom_view._zoom * 1.35))
+        hud_row1.addWidget(self.btn_zo)
         hud_row1.addWidget(self.hud_zoom_btn)
-        hud_row1.addWidget(btn_zi)
+        hud_row1.addWidget(self.btn_zi)
 
         hud_row1.addWidget(self._hud_sep())
         self.hud_ss_btn = self._make_hud_btn(tr("Слайдшоу (S)", "Slideshow (S)"), "play")
@@ -2308,19 +2374,19 @@ class PhotoSortWindow(QMainWindow):
         hud_row1.addWidget(self.hud_fs_btn)
 
         hud_row1.addWidget(self._hud_sep())
-        btn_hcp = self._make_hud_btn(tr("Копіювати у буфер (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), "copy")
-        btn_hcp.clicked.connect(self.copy_selected_to_clipboard)
-        btn_hcf = self._make_hud_btn(tr("Копіювати в папку…", "Copy to folder…"), "folder_plus")
-        btn_hcf.clicked.connect(lambda: self.transfer_dialog(move=False))
-        btn_hmf = self._make_hud_btn(tr("Перемістити в папку…", "Move to folder…"), "folder")
-        btn_hmf.clicked.connect(lambda: self.transfer_dialog(move=True))
-        btn_hex = self._make_hud_btn(tr("Експортувати фото…", "Export photo…"), "export_down")
-        btn_hex.clicked.connect(self.open_export_dialog)
-        btn_hsh = self._make_hud_btn(tr("Поділитися / Відкрити…", "Share…"), "share_up")
-        btn_hsh.clicked.connect(self._share_selected_quick)
-        btn_htr = self._make_hud_btn(tr("У Кошик (Delete)", "Move to Trash (Delete)"), "trash")
-        btn_htr.clicked.connect(self.trash_selected)
-        for bw in (btn_hcp, btn_hcf, btn_hmf, btn_hex, btn_hsh, btn_htr):
+        self.btn_hcp = self._make_hud_btn(tr("Копіювати у буфер (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), "copy")
+        self.btn_hcp.clicked.connect(self.copy_selected_to_clipboard)
+        self.btn_hcf = self._make_hud_btn(tr("Копіювати в папку…", "Copy to folder…"), "folder_plus")
+        self.btn_hcf.clicked.connect(lambda: self.transfer_dialog(move=False))
+        self.btn_hmf = self._make_hud_btn(tr("Перемістити в папку…", "Move to folder…"), "folder")
+        self.btn_hmf.clicked.connect(lambda: self.transfer_dialog(move=True))
+        self.btn_hex = self._make_hud_btn(tr("Експортувати фото…", "Export photo…"), "export_down")
+        self.btn_hex.clicked.connect(self.open_export_dialog)
+        self.btn_hsh = self._make_hud_btn(tr("Поділитися / Відкрити…", "Share…"), "share_up")
+        self.btn_hsh.clicked.connect(self._share_selected_quick)
+        self.btn_htr = self._make_hud_btn(tr("У Кошик (Delete)", "Move to Trash (Delete)"), "trash")
+        self.btn_htr.clicked.connect(self.trash_selected)
+        for bw in (self.btn_hcp, self.btn_hcf, self.btn_hmf, self.btn_hex, self.btn_hsh, self.btn_htr):
             hud_row1.addWidget(bw)
 
         hud_outer.addLayout(hud_row1)
@@ -2636,6 +2702,8 @@ class PhotoSortWindow(QMainWindow):
         _sc("F11", self.toggle_fullscreen)
         _sc("S", self.toggle_slideshow, True)
         _sc("І", self.toggle_slideshow, True)
+        _sc("H", self._toggle_fullscreen_hud, True)
+        _sc("Р", self._toggle_fullscreen_hud, True)
         _sc("I", self._toggle_info, True)
         _sc("Ш", self._toggle_info, True)
         _sc("Escape", self._on_escape)
@@ -2662,6 +2730,13 @@ class PhotoSortWindow(QMainWindow):
             elif event.type() == QEvent.Type.FocusOut:
                 for sc in self._text_shortcuts:
                     sc.setEnabled(True)
+        elif obj is self.zoom_view.viewport() and self.is_fullscreen and event.type() == QEvent.Type.MouseMove:
+            y = event.position().y()
+            vh = self.zoom_view.viewport().height()
+            if y <= 56 or y >= vh - 68:
+                if not self._fullscreen_hud_visible:
+                    self._set_fullscreen_hud_visible(True)
+                self._hud_hide_timer.start()
         return super().eventFilter(obj, event)
 
     def _hud_sep(self) -> QFrame:
@@ -2737,6 +2812,12 @@ class PhotoSortWindow(QMainWindow):
         a_loop = m.addAction(tr("Повторювати по колу", "Loop Slideshow"), self._toggle_slideshow_loop)
         a_loop.setCheckable(True)
         a_loop.setChecked(self.slideshow_loop)
+        m.addSeparator()
+        m_tr = m.addMenu(tr("Перехід", "Transition"))
+        for key, uk_lbl, en_lbl in (("fade", "Плавне згасання", "Smooth Crossfade"), ("none", "Без ефекту", "None")):
+            at = m_tr.addAction(tr(uk_lbl, en_lbl), lambda k=key: self._set_slideshow_transition(k))
+            at.setCheckable(True)
+            at.setChecked(self.slideshow_transition == key)
         return m
 
     def _build_toolbar_menus(self) -> None:
@@ -3022,6 +3103,17 @@ class PhotoSortWindow(QMainWindow):
         self.btn_pv_fs.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") if self.is_fullscreen else tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
         self.btn_pv_close.setToolTip(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
         self.hud_tag_btn.setToolTip(tr("Позначити / зняти (T)", "Tag / Untag (T)"))
+        self.btn_hrl.setToolTip(tr("Повернути ліворуч 90° ([)", "Rotate left 90° ([)"))
+        self.btn_hrr.setToolTip(tr("Повернути праворуч 90° (])", "Rotate right 90° (])"))
+        self.btn_hau.setToolTip(tr("Автоповорот (Alt+R)", "Auto-orient (Alt+R)"))
+        self.btn_zo.setToolTip(tr("Зменшити (-)", "Zoom out (-)"))
+        self.btn_zi.setToolTip(tr("Збільшити (+)", "Zoom in (+)"))
+        self.btn_hcp.setToolTip(tr("Копіювати у буфер (Ctrl+C)", "Copy to clipboard (Ctrl+C)"))
+        self.btn_hcf.setToolTip(tr("Копіювати в папку…", "Copy to folder…"))
+        self.btn_hmf.setToolTip(tr("Перемістити в папку…", "Move to folder…"))
+        self.btn_hex.setToolTip(tr("Експортувати фото…", "Export photo…"))
+        self.btn_hsh.setToolTip(tr("Поділитися / Відкрити…", "Share…"))
+        self.btn_htr.setToolTip(tr("У Кошик (Delete)", "Move to Trash (Delete)"))
         self.hud_ss_btn.setToolTip(tr("Зупинити слайдшоу (S)", "Stop slideshow (S)") if self.slideshow_active else tr("Запустити слайдшоу (S)", "Start slideshow (S)"))
         self.hud_ss_int_btn.setText(f"{self.slideshow_interval_sec}{tr('с', 's')}")
         self.hud_ss_int_btn.setToolTip(tr("Інтервал слайдшоу", "Slideshow interval"))
@@ -3741,6 +3833,22 @@ class PhotoSortWindow(QMainWindow):
         else:
             self.enter_fullscreen()
 
+    def _set_fullscreen_hud_visible(self, visible: bool) -> None:
+        self._fullscreen_hud_visible = visible
+        self.preview_hud.setVisible(visible)
+        self.btn_pv_fs.setVisible(visible)
+        self.btn_pv_close.setVisible(visible)
+        self.pv_slideshow_badge.setVisible(visible and self.slideshow_active)
+
+    def _toggle_fullscreen_hud(self) -> None:
+        if self.is_fullscreen and self.stack.currentIndex() == 1:
+            self._hud_hide_timer.stop()
+            self._set_fullscreen_hud_visible(not self._fullscreen_hud_visible)
+
+    def _auto_hide_fullscreen_hud(self) -> None:
+        if self.is_fullscreen and self._fullscreen_hud_visible:
+            self._set_fullscreen_hud_visible(False)
+
     def enter_fullscreen(self) -> None:
         if not self.visible:
             return
@@ -3753,6 +3861,8 @@ class PhotoSortWindow(QMainWindow):
         self.sidebar_panel.setVisible(False)
         self.info_scroll.setVisible(False)
         self.status_bar_frame.setVisible(False)
+        self.zoom_view.setBackgroundBrush(QColor("#000000"))
+        self._set_fullscreen_hud_visible(False)
         self.showFullScreen()
         self._refresh_all_icons()
         self.btn_pv_fs.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)"))
@@ -3760,12 +3870,15 @@ class PhotoSortWindow(QMainWindow):
         QTimer.singleShot(20, self.zoom_view.fit_to_view)
 
     def exit_fullscreen(self) -> None:
+        self._hud_hide_timer.stop()
         if self.slideshow_active:
             self.stop_slideshow(silent=True)
         self.is_fullscreen = False
         self.showNormal()
         self.toolbar_frame.setVisible(True)
         self.status_bar_frame.setVisible(True)
+        self.zoom_view.setBackgroundBrush(QColor("#141414"))
+        self._set_fullscreen_hud_visible(True)
         sb_vis, inf_vis = self._saved_panels
         self.sidebar_panel.setVisible(sb_vis)
         self.info_scroll.setVisible(inf_vis)
@@ -3780,7 +3893,7 @@ class PhotoSortWindow(QMainWindow):
         self.hud_ss_int_btn.setText(f"{self.slideshow_interval_sec}{tr('с', 's')}")
         if self.slideshow_active:
             self.pv_slideshow_badge.setText(f"▶ {tr('Слайдшоу', 'Slideshow')} · {self.slideshow_interval_sec}{tr('с', 's')}")
-            self.pv_slideshow_badge.setVisible(True)
+            self.pv_slideshow_badge.setVisible(not self.is_fullscreen or self._fullscreen_hud_visible)
             self.hud_ss_btn.setToolTip(tr("Зупинити слайдшоу (S)", "Stop slideshow (S)"))
         else:
             self.pv_slideshow_badge.setVisible(False)
@@ -3789,6 +3902,12 @@ class PhotoSortWindow(QMainWindow):
         self.hud_ss_btn.setIcon(make_icon("pause" if self.slideshow_active else "play", "#f2f3f5", 16))
         self.btn_slideshow.setMenu(self._build_slideshow_menu())
         self.hud_ss_int_btn.setMenu(self._build_slideshow_menu())
+
+    def _set_slideshow_transition(self, key: str) -> None:
+        if key in ("fade", "none"):
+            self.slideshow_transition = key
+            self.settings.setValue("slideshowTransition", key)
+            self._update_slideshow_ui()
 
     def start_slideshow(self, enter_fullscreen: bool = False) -> None:
         if not self.visible:
@@ -3909,7 +4028,8 @@ class PhotoSortWindow(QMainWindow):
             it.meta = meta
         if img is not None:
             pm = pil_to_qpixmap(img, rotation=it.ann.rotation)
-            self.zoom_view.set_pixmap(pm, reset=True)
+            use_fade = self.slideshow_active and self.slideshow_transition == "fade"
+            self.zoom_view.set_pixmap(pm, reset=True, crossfade=use_fade)
         self._update_hud_info(it)
         self._populate_inspector_meta(it)
 
@@ -4006,10 +4126,10 @@ class PhotoSortWindow(QMainWindow):
         try:
             subprocess.Popen([exe_path, *[str(x.path) for x in sel]])
         except Exception as e:
-            QMessageBox.warning(self, "Редактор", f"Не вдалося відкрити редактор:\n{e}")
+            QMessageBox.warning(self, tr("Редактор", "Editor"), tr(f"Не вдалося відкрити редактор:\n{e}", f"Failed to open editor:\n{e}"))
 
     def _choose_and_open_editor(self) -> None:
-        exe, _ = QFileDialog.getOpenFileName(self, "Виберіть програму-редактор", r"C:\Program Files", "Програми (*.exe)")
+        exe, _ = QFileDialog.getOpenFileName(self, tr("Виберіть програму-редактор", "Select editor application"), r"C:\Program Files", tr("Програми (*.exe)", "Programs (*.exe)"))
         if exe:
             self._open_in_editor(exe)
 
@@ -4032,10 +4152,10 @@ class PhotoSortWindow(QMainWindow):
         src_s = dlg.src_edit.text().strip()
         dst_s = dlg.dst_edit.text().strip()
         if not src_s or not os.path.isdir(src_s):
-            QMessageBox.warning(self, "Імпорт", "Оберіть коректну папку-джерело.")
+            QMessageBox.warning(self, tr("Імпорт", "Import"), tr("Оберіть коректну папку-джерело.", "Choose a valid source folder."))
             return
         if not dst_s:
-            QMessageBox.warning(self, "Імпорт", "Оберіть основну папку призначення.")
+            QMessageBox.warning(self, tr("Імпорт", "Import"), tr("Оберіть основну папку призначення.", "Choose a primary destination folder."))
             return
         src = Path(src_s)
         dst = Path(dst_s)
@@ -4057,7 +4177,7 @@ class PhotoSortWindow(QMainWindow):
                 if not (skip_dup and btarget.exists()):
                     plan.append((f, btarget, False))
         if not plan:
-            QMessageBox.information(self, "Імпорт", "Нових файлів для імпорту не знайдено.")
+            QMessageBox.information(self, tr("Імпорт", "Import"), tr("Нових файлів для імпорту не знайдено.", "No new files found to import."))
             return
         self.busy = True
         self.progress_bar.setRange(0, len(plan))
@@ -4065,7 +4185,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_bar.setVisible(True)
         self.progress_pct.setText("0%")
         self.progress_pct.setVisible(True)
-        self.pool.start(TransferWorker(plan, False, "Імпорт", dst.name, self.transfer_signals))
+        self.pool.start(TransferWorker(plan, False, tr("Імпорт", "Import"), dst.name, self.transfer_signals))
 
     # -----------------------------------------------------------------------
     # Копіювання, переміщення, нова папка, експорт, Кошик
@@ -4075,7 +4195,7 @@ class PhotoSortWindow(QMainWindow):
         self._run_transfer([Path(p) for p in paths], Path(dest_dir), move=move)
 
     def _prompt_new_folder(self, parent_dir: Path) -> Optional[Path]:
-        name, ok = QInputDialog.getText(self, "Нова папка", f"Створити папку в «{parent_dir.name}»:")
+        name, ok = QInputDialog.getText(self, tr("Нова папка", "New Folder"), tr(f"Створити папку в «{parent_dir.name}»:", f"Create folder in “{parent_dir.name}”:"))
         if not ok or not name.strip():
             return None
         target = parent_dir / name.strip()
@@ -4084,7 +4204,7 @@ class PhotoSortWindow(QMainWindow):
             self._populate_sidebar()
             return target
         except Exception as e:
-            QMessageBox.warning(self, "Помилка", f"Не вдалося створити папку:\n{e}")
+            QMessageBox.warning(self, tr("Помилка", "Error"), tr(f"Не вдалося створити папку:\n{e}", f"Could not create folder:\n{e}"))
             return None
 
     def new_folder_from_selection(self, tagged_only: bool = False) -> None:
@@ -4099,14 +4219,14 @@ class PhotoSortWindow(QMainWindow):
         targets = self._tagged_items() if tagged_only else self.selected_media()
         if not targets:
             return
-        title = "Перемістити у папку" if move else "Копіювати у папку"
+        title = tr("Перемістити у папку", "Move to Folder") if move else tr("Копіювати у папку", "Copy to Folder")
         dest = QFileDialog.getExistingDirectory(self, title)
         if dest:
             self._run_transfer([x.path for x in targets], Path(dest), move=move)
 
     def _run_transfer(self, sources: List[Path], dest: Path, move: bool) -> None:
         if self.busy:
-            QMessageBox.information(self, "Зачекайте", "Попередня операція ще виконується.")
+            QMessageBox.information(self, tr("Зачекайте", "Please Wait"), tr("Попередня операція ще виконується.", "The previous operation is still running."))
             return
         plan: List[Tuple[Path, Path, bool]] = []
         reserved = set()
@@ -4172,7 +4292,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_bar.setVisible(True)
         self.progress_pct.setText("0%")
         self.progress_pct.setVisible(True)
-        verb = "Переміщення" if move else "Копіювання"
+        verb = tr("Переміщення", "Moving") if move else tr("Копіювання", "Copying")
         self.pool.start(TransferWorker(plan, move, verb, dest.name, self.transfer_signals))
 
     def _run_embedded_export(self) -> None:
@@ -4221,7 +4341,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_bar.setValue(done)
         pct = int(round((done / max(1, total)) * 100))
         self.progress_pct.setText(f"{pct}%")
-        self.status_msg.setText(f"{verb}: {pct}% ({done} з {total})")
+        self.status_msg.setText(tr(f"{verb}: {pct}% ({done} з {total})", f"{verb}: {pct}% ({done} of {total})"))
 
     def _on_op_finished(self, ok: int, failed: int, total: int, dest_name: str) -> None:
         self.busy = False

@@ -1,3 +1,15 @@
+enum SlideshowTransition: String, CaseIterable, Identifiable {
+    case fade, slide, none
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fade: return tr("Плавне згасання", "Smooth Crossfade")
+        case .slide: return tr("Плавний зсув", "Smooth Slide")
+        case .none: return tr("Без ефекту", "None")
+        }
+    }
+}
+
 enum WorkTab: String, CaseIterable, Identifiable {
     case grid, preview, convert
     var id: String { rawValue }
@@ -100,6 +112,7 @@ final class Library: ObservableObject {
         }
     }
     @Published var isFullscreen = false
+    @Published var fullscreenHUDVisible = false
     @Published var isSlideshowRunning = false
     @Published var slideshowInterval: Double = UserDefaults.standard.object(forKey: "slideshowInterval") as? Double ?? 3.0 {
         didSet {
@@ -112,13 +125,18 @@ final class Library: ObservableObject {
     @Published var slideshowLoop: Bool = UserDefaults.standard.object(forKey: "slideshowLoop") as? Bool ?? true {
         didSet { UserDefaults.standard.set(slideshowLoop, forKey: "slideshowLoop") }
     }
+    @Published var slideshowTransition: SlideshowTransition = SlideshowTransition(rawValue: UserDefaults.standard.string(forKey: "slideshowTransition") ?? "") ?? .fade {
+        didSet { UserDefaults.standard.set(slideshowTransition.rawValue, forKey: "slideshowTransition") }
+    }
     @Published var language: AppLanguage = AppLanguage.current {
         didSet {
             AppLanguage.current = language
             UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
+            AppLanguage.applySystemMenuLanguage(language)
             objectWillChange.send()
         }
     }
+    @Published var showAbout = false
     @Published var zoomed = false
     @Published var zoomScale: Double = 1.0
     @Published var zoomCommandVersion: Int = 0
@@ -165,6 +183,7 @@ final class Library: ObservableObject {
 
     init() {
         theme.applySystemAppearance()
+        AppLanguage.applySystemMenuLanguage(language)
     }
 
     func folderColor(for url: URL) -> FolderTagColor {
@@ -479,17 +498,25 @@ final class Library: ObservableObject {
         }
         showSidebar = false
         showInfo = false
+        fullscreenHUDVisible = false
         isFullscreen = true
-        if let win = NSApp.keyWindow ?? NSApp.mainWindow, !win.styleMask.contains(.fullScreen) {
-            win.toggleFullScreen(nil)
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+            win.toolbar?.isVisible = false
+            if !win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+            }
         }
     }
 
     func exitFullscreen() {
         stopSlideshow()
         isFullscreen = false
-        if let win = NSApp.keyWindow ?? NSApp.mainWindow, win.styleMask.contains(.fullScreen) {
-            win.toggleFullScreen(nil)
+        fullscreenHUDVisible = false
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+            win.toolbar?.isVisible = true
+            if win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+            }
         }
         if let saved = savedPanelsBeforeFullscreen {
             showSidebar = saved.sidebar
@@ -505,15 +532,23 @@ final class Library: ObservableObject {
                     savedPanelsBeforeFullscreen = (showSidebar, showInfo)
                 }
                 isFullscreen = true
+                fullscreenHUDVisible = false
                 if showPreview {
                     showSidebar = false
                     showInfo = false
+                    if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+                        win.toolbar?.isVisible = false
+                    }
                 }
             }
         } else {
             if isFullscreen {
                 stopSlideshow()
                 isFullscreen = false
+                fullscreenHUDVisible = false
+                if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+                    win.toolbar?.isVisible = true
+                }
                 if let saved = savedPanelsBeforeFullscreen {
                     showSidebar = saved.sidebar
                     showInfo = saved.info
@@ -819,6 +854,7 @@ final class Library: ObservableObject {
             switch d { case 0...5: setRating(d); case 6: setLabel(.red); case 7: setLabel(.yellow); case 8: setLabel(.green); case 9: setLabel(.blue); default: break }
             return true
         }
+        if e.keyCode == 4 && isFullscreen && showPreview { fullscreenHUDVisible.toggle(); return true }
         if e.keyCode == 69 { zoomIn(); return true }
         if e.keyCode == 78 { zoomOut(); return true }
         return false
