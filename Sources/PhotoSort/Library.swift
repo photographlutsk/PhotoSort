@@ -33,6 +33,11 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+final class ZoomDisplayState: ObservableObject {
+    @Published var scale: Double = 1.0
+    @Published var zoomed: Bool = false
+}
+
 final class Library: ObservableObject {
     @Published var folderURL: URL?
     @Published private(set) var items: [PhotoItem] = []
@@ -128,17 +133,35 @@ final class Library: ObservableObject {
     @Published var slideshowTransition: SlideshowTransition = SlideshowTransition(rawValue: UserDefaults.standard.string(forKey: "slideshowTransition") ?? "") ?? .fade {
         didSet { UserDefaults.standard.set(slideshowTransition.rawValue, forKey: "slideshowTransition") }
     }
-    @Published var language: AppLanguage = AppLanguage.current {
+    @Published var slideshowTransitionDuration: Double = UserDefaults.standard.object(forKey: "slideshowTransitionDuration") as? Double ?? 0.65 {
         didSet {
-            AppLanguage.current = language
+            let clamped = max(0.15, min(3.0, slideshowTransitionDuration))
+            if clamped != slideshowTransitionDuration { slideshowTransitionDuration = clamped; return }
+            UserDefaults.standard.set(slideshowTransitionDuration, forKey: "slideshowTransitionDuration")
+        }
+    }
+    @Published var language: AppLanguage = AppLanguage.current {
+        willSet {
+            AppLanguage.current = newValue
+        }
+        didSet {
             UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
             AppLanguage.applySystemMenuLanguage(language)
             objectWillChange.send()
         }
     }
     @Published var showAbout = false
-    @Published var zoomed = false
-    @Published var zoomScale: Double = 1.0
+    @Published var zoomed = false {
+        didSet {
+            if zoomDisplay.zoomed != zoomed { zoomDisplay.zoomed = zoomed }
+        }
+    }
+    let zoomDisplay = ZoomDisplayState()
+    var zoomScale: Double = 1.0 {
+        didSet {
+            if abs(zoomDisplay.scale - zoomScale) > 0.004 { zoomDisplay.scale = zoomScale }
+        }
+    }
     @Published var zoomCommandVersion: Int = 0
     @Published var activeTab: WorkTab = WorkTab(rawValue: UserDefaults.standard.string(forKey: "lastTab") ?? "") ?? .grid {
         didSet { UserDefaults.standard.set(activeTab.rawValue, forKey: "lastTab") }
@@ -177,6 +200,8 @@ final class Library: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
     private var slideshowTask: Task<Void, Never>?
+    private var fullscreenHUDTask: Task<Void, Never>?
+    private var isHoveringFullscreenHUD = false
     private var savedPanelsBeforeFullscreen: (sidebar: Bool, info: Bool)? = nil
     private var dirtyAnnotations = Set<URL>()
     private var suppressRefresh = false
@@ -496,6 +521,8 @@ final class Library: ObservableObject {
         if savedPanelsBeforeFullscreen == nil {
             savedPanelsBeforeFullscreen = (showSidebar, showInfo)
         }
+        fullscreenHUDTask?.cancel()
+        isHoveringFullscreenHUD = false
         showSidebar = false
         showInfo = false
         fullscreenHUDVisible = false
@@ -510,18 +537,54 @@ final class Library: ObservableObject {
 
     func exitFullscreen() {
         stopSlideshow()
+        fullscreenHUDTask?.cancel()
+        isHoveringFullscreenHUD = false
         isFullscreen = false
         fullscreenHUDVisible = false
-        if let win = NSApp.keyWindow ?? NSApp.mainWindow {
-            win.toolbar?.isVisible = true
-            if win.styleMask.contains(.fullScreen) {
-                win.toggleFullScreen(nil)
-            }
+        let win = NSApp.keyWindow ?? NSApp.mainWindow
+        win?.toolbar?.isVisible = true
+        if let win, win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
         }
         if let saved = savedPanelsBeforeFullscreen {
             showSidebar = saved.sidebar
             showInfo = saved.info
             savedPanelsBeforeFullscreen = nil
+        }
+        DispatchQueue.main.async {
+            for w in NSApp.windows { w.toolbar?.isVisible = true }
+        }
+    }
+
+    func revealFullscreenHUD(temporary: Bool = true) {
+        guard isFullscreen, showPreview else { return }
+        if !fullscreenHUDVisible { fullscreenHUDVisible = true }
+        fullscreenHUDTask?.cancel()
+        if temporary && !isHoveringFullscreenHUD {
+            fullscreenHUDTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, !Task.isCancelled, self.isFullscreen, !self.isHoveringFullscreenHUD else { return }
+                self.fullscreenHUDVisible = false
+            }
+        }
+    }
+
+    func setFullscreenHUDHovering(_ hovering: Bool) {
+        isHoveringFullscreenHUD = hovering
+        if hovering {
+            fullscreenHUDTask?.cancel()
+            if isFullscreen && !fullscreenHUDVisible { fullscreenHUDVisible = true }
+        } else if isFullscreen {
+            revealFullscreenHUD(temporary: true)
+        }
+    }
+
+    func handleFullscreenMouseMove(_ event: NSEvent) {
+        guard isFullscreen, showPreview, let win = event.window else { return }
+        let h = win.frame.height
+        let y = event.locationInWindow.y
+        if y >= h - 90 || y <= 110 {
+            revealFullscreenHUD(temporary: true)
         }
     }
 
@@ -542,18 +605,20 @@ final class Library: ObservableObject {
                 }
             }
         } else {
+            fullscreenHUDTask?.cancel()
+            isHoveringFullscreenHUD = false
             if isFullscreen {
                 stopSlideshow()
                 isFullscreen = false
                 fullscreenHUDVisible = false
-                if let win = NSApp.keyWindow ?? NSApp.mainWindow {
-                    win.toolbar?.isVisible = true
-                }
                 if let saved = savedPanelsBeforeFullscreen {
                     showSidebar = saved.sidebar
                     showInfo = saved.info
                     savedPanelsBeforeFullscreen = nil
                 }
+            }
+            DispatchQueue.main.async {
+                for w in NSApp.windows { w.toolbar?.isVisible = true }
             }
         }
     }
@@ -771,6 +836,27 @@ final class Library: ObservableObject {
     func handleKey(_ e: NSEvent) -> Bool {
         if let action = shortcuts.match(e) {
             switch action {
+            case .nextPhoto:
+                if folderURL != nil {
+                    moveFocus(by: 1, extend: false)
+                    if isSlideshowRunning { restartSlideshowTimer() }
+                    return true
+                }
+            case .prevPhoto:
+                if folderURL != nil {
+                    moveFocus(by: -1, extend: false)
+                    if isSlideshowRunning { restartSlideshowTimer() }
+                    return true
+                }
+            case .togglePreview:
+                if folderURL != nil {
+                    if isSlideshowRunning { toggleSlideshow(); return true }
+                    if showPreview && focusedItem?.isVideo == true { return false }
+                    if focusedItem != nil {
+                        if showPreview { setTab(.grid) } else { setTab(.preview) }
+                    }
+                    return true
+                }
             case .toggleTag: if folderURL != nil { toggleTag(); return true }
             case .selectTagged: if folderURL != nil { selectTagged(); return true }
             case .clearTags: if folderURL != nil { clearAllTags(); return true }
@@ -780,15 +866,29 @@ final class Library: ObservableObject {
             case .zoomIn: zoomIn(); return true
             case .zoomOut: zoomOut(); return true
             case .zoom100: if showPreview && focusedItem?.isVideo != true { toggleZoom(); return true }
+            case .zoomReset: if showPreview && focusedItem?.isVideo != true { zoomReset(); return true }
             case .toggleFullscreen: if folderURL != nil { toggleFullscreen(); return true }
             case .toggleSlideshow: if folderURL != nil { toggleSlideshow(); return true }
+            case .startFullscreenSlideshow: if folderURL != nil { startSlideshow(fullscreen: true); return true }
+            case .toggleFullscreenHUD:
+                if isFullscreen && showPreview {
+                    if fullscreenHUDVisible { fullscreenHUDTask?.cancel(); fullscreenHUDVisible = false }
+                    else { revealFullscreenHUD(temporary: false) }
+                    return true
+                }
             case .toggleInfo: showInfo.toggle(); return true
             case .toggleSidebar: showSidebar.toggle(); return true
             case .nextTheme: nextTheme(); return true
+            case .openFolder: openFolderPanel(); return true
+            case .openIngest: showIngest = true; return true
+            case .openExport: if folderURL != nil { showExport = true; return true }
+            case .openMetadata: if !targetItems.isEmpty { metadataTargets = targetItems; return true }
             case .quickShare: if folderURL != nil { quickShare(); return true }
             case .copyTagged: if folderURL != nil { transfer(taggedOnly: true, move: false); return true }
             case .moveTagged: if folderURL != nil { transfer(taggedOnly: true, move: true); return true }
             case .newFolder: if let f = folderURL { promptNewFolder(inside: f); return true }
+            case .revealInFinder: if !targetItems.isEmpty { revealInFinder(); return true }
+            case .moveToTrash: if !targetItems.isEmpty { trashTargets(); return true }
             case .tabGrid: setTab(.grid); return true
             case .tabPreview: setTab(.preview); return true
             case .tabConvert: setTab(.convert); return true
@@ -854,7 +954,6 @@ final class Library: ObservableObject {
             switch d { case 0...5: setRating(d); case 6: setLabel(.red); case 7: setLabel(.yellow); case 8: setLabel(.green); case 9: setLabel(.blue); default: break }
             return true
         }
-        if e.keyCode == 4 && isFullscreen && showPreview { fullscreenHUDVisible.toggle(); return true }
         if e.keyCode == 69 { zoomIn(); return true }
         if e.keyCode == 78 { zoomOut(); return true }
         return false

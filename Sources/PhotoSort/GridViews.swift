@@ -185,7 +185,7 @@ struct PhotoContextMenu: View {
         Divider()
         Menu(tr("Надіслати", "Share")) {
             ForEach(SocialTarget.allCases) { s in
-                Button(s == .system ? tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…") : "\(s.title)") {
+                Button(tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…")) {
                     s.smartShare(items: targets, mode: .photoJPEG, lib: lib)
                 }
             }

@@ -8,25 +8,32 @@ struct PreviewView: View {
     @LocalState var image: NSImage? = nil
     @LocalState var shownURL: URL? = nil
     @LocalState var fullImage: NSImage? = nil
+    @LocalState var displayImage: NSImage? = nil
+    @LocalState var displayRotation: Int = 0
     @LocalState var loadingFull = false
 
-    private func rotated(_ img: NSImage, item: PhotoItem?) -> NSImage {
-        guard let item, !item.isVideo, item.ann.rotation != 0 else { return img }
-        return ImageLoader.rotatedImage(img, degrees: item.ann.rotation)
+    private func computeRotated(_ img: NSImage, rotation: Int, isVideo: Bool) -> NSImage {
+        guard !isVideo, rotation != 0 else { return img }
+        return ImageLoader.rotatedImage(img, degrees: rotation)
     }
 
-    private var slideshowTransitionStyle: AnyTransition {
-        switch lib.slideshowTransition {
-        case .fade:
-            return .opacity
-        case .slide:
-            return .asymmetric(
-                insertion: .move(edge: .trailing).combined(with: .opacity),
-                removal: .move(edge: .leading).combined(with: .opacity)
-            )
-        case .none:
-            return .identity
+    private func syncDisplayImage() {
+        guard let item = lib.focusedItem, !item.isVideo else { displayImage = nil; return }
+        guard let base = fullImage ?? image else { displayImage = nil; return }
+        let rot = item.ann.rotation
+        if fullImage != nil {
+            // fullImage is already rotated off-thread when loaded for the current rotation
+            if displayRotation == rot && displayImage === fullImage { return }
+            displayImage = computeRotated(base, rotation: rot, isVideo: false)
+            displayRotation = rot
+        } else {
+            displayImage = computeRotated(base, rotation: rot, isVideo: false)
+            displayRotation = rot
         }
+    }
+
+    private var effectiveTransitionDuration: Double {
+        min(lib.slideshowTransitionDuration, max(0.15, lib.slideshowInterval * 0.8))
     }
 
     var body: some View {
@@ -37,20 +44,16 @@ struct PreviewView: View {
                     .padding(.horizontal, lib.isFullscreen ? 0 : 24)
                     .padding(.top, lib.isFullscreen ? 0 : 36)
                     .padding(.bottom, lib.isFullscreen ? 0 : 108)
-            } else if let base = fullImage ?? image {
-                let display = rotated(base, item: lib.focusedItem)
+            } else if let display = displayImage {
                 if lib.isSlideshowRunning && !lib.zoomed {
-                    ZStack {
-                        Image(nsImage: display)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .id(shownURL)
-                            .transition(slideshowTransitionStyle)
-                    }
+                    SharpSlideshowView(
+                        image: display,
+                        imageID: shownURL,
+                        transition: lib.slideshowTransition,
+                        duration: effectiveTransitionDuration,
+                        isFullscreen: lib.isFullscreen
+                    )
                     .ignoresSafeArea()
-                    .animation(lib.slideshowTransition == .none ? nil : .easeInOut(duration: 0.65), value: shownURL)
                     .overlay(alignment: .topLeading) {
                         if loadingFull && fullImage == nil && !lib.isFullscreen {
                             ProgressView().controlSize(.small).tint(.white).padding(16)
@@ -82,18 +85,6 @@ struct PreviewView: View {
                 ProgressView().controlSize(.large).tint(.white)
             }
 
-            if lib.isFullscreen {
-                VStack {
-                    Spacer()
-                    Color.clear
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            lib.fullscreenHUDVisible = hovering
-                        }
-                }
-            }
-
             if let item = lib.focusedItem, (!lib.isFullscreen || lib.fullscreenHUDVisible) {
                 VStack {
                     HStack(spacing: 10) {
@@ -108,19 +99,38 @@ struct PreviewView: View {
                             .background(Color.black.opacity(0.65), in: Capsule())
                         }
                         Spacer()
-                        Button { lib.toggleFullscreen() } label: {
-                            Image(systemName: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left.circle.fill" : "arrow.up.left.and.arrow.down.right.circle.fill")
-                                .font(.system(size: 22)).foregroundStyle(.white.opacity(0.8))
-                        }.buttonStyle(.plain).help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Повний екран (F)", "Fullscreen (F)"))
+                        if lib.isFullscreen {
+                            Button { lib.exitFullscreen() } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(tr("Вийти з повного екрана (Esc)", "Exit Fullscreen (Esc)"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { lib.setFullscreenHUDHovering($0) }
+                        } else {
+                            Button { lib.toggleFullscreen() } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right.circle.fill")
+                                    .font(.system(size: 22)).foregroundStyle(.white.opacity(0.8))
+                            }.buttonStyle(.plain).help(tr("Повний екран (F)", "Fullscreen (F)"))
+                        }
                         Button { if lib.isFullscreen { lib.exitFullscreen() } else { lib.setTab(.grid) } } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.75))
-                        }.buttonStyle(.plain).help(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.82))
+                        }.buttonStyle(.plain)
+                        .help(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
+                        .onHover { if lib.isFullscreen { lib.setFullscreenHUDHovering($0) } }
                     }.padding(14)
                     Spacer()
                     PreviewHUD(item: item, index: (lib.focusedIndex ?? 0) + 1, total: lib.visible.count)
                         .padding(.bottom, 14)
                         .onHover { hovering in
-                            if lib.isFullscreen { lib.fullscreenHUDVisible = hovering }
+                            if lib.isFullscreen { lib.setFullscreenHUDHovering(hovering) }
                         }
                 }
                 .transition(.opacity)
@@ -136,34 +146,344 @@ struct PreviewView: View {
             guard let item = lib.focusedItem else { return }
             fullImage = nil; loadingFull = false
             lib.syncZoomFromScrollView(1.0)
-            if item.isVideo { image = nil; shownURL = item.url; return }
+            if item.isVideo { image = nil; displayImage = nil; shownURL = item.url; return }
             let url = item.url
-            if shownURL != url { image = nil }
-            if let c = PreviewCache.shared.cached(url) { image = c; shownURL = url }
-            else {
-                if let t = ThumbnailCache.shared.cached(url) { image = t; shownURL = url }
+            let rot = item.ann.rotation
+            let slideshow = lib.isSlideshowRunning
+
+            if let c = PreviewCache.shared.cached(url) {
+                let disp: NSImage
+                if rot != 0 {
+                    disp = await Task.detached(priority: .userInitiated) {
+                        ImageLoader.rotatedImage(c, degrees: rot)
+                    }.value
+                } else {
+                    disp = c
+                }
+                if !Task.isCancelled, lib.focusID == url {
+                    image = c; displayImage = disp; displayRotation = rot; shownURL = url
+                }
+            } else if slideshow && displayImage != nil {
+                // During slideshow, keep the previous sharp image visible until the next full preview is ready
+                let loaded = await PreviewCache.shared.image(for: url)
+                guard !Task.isCancelled, lib.focusID == url, let loaded else { return }
+                let curRot = lib.focusedItem?.ann.rotation ?? rot
+                let disp: NSImage
+                if curRot != 0 {
+                    disp = await Task.detached(priority: .userInitiated) {
+                        ImageLoader.rotatedImage(loaded, degrees: curRot)
+                    }.value
+                } else {
+                    disp = loaded
+                }
+                if !Task.isCancelled, lib.focusID == url {
+                    image = loaded; displayImage = disp; displayRotation = curRot; shownURL = url
+                }
+            } else {
+                if shownURL != url { image = nil; displayImage = nil }
+                if let t = ThumbnailCache.shared.cached(url) { image = t; syncDisplayImage() }
                 let l = await PreviewCache.shared.image(for: url)
-                if !Task.isCancelled, lib.focusID == url { image = l; shownURL = url }
+                if !Task.isCancelled, lib.focusID == url {
+                    image = l; shownURL = url; syncDisplayImage()
+                }
             }
-            if lib.zoomed { await loadFull(url) }
+            if lib.zoomed { await loadFull(url, rotation: item.ann.rotation) }
+        }
+        .onChange(of: lib.focusedItem?.ann.rotation ?? 0) { newRot in
+            guard let item = lib.focusedItem, !item.isVideo else { return }
+            if let base = fullImage {
+                let url = item.url
+                Task {
+                    let rotated = await Task.detached(priority: .userInitiated) {
+                        ImageLoader.rotatedImage(base, degrees: newRot)
+                    }.value
+                    if lib.focusID == url {
+                        displayImage = rotated
+                        displayRotation = newRot
+                    }
+                }
+            } else if let base = image {
+                displayImage = computeRotated(base, rotation: newRot, isVideo: false)
+                displayRotation = newRot
+            }
         }
         .onChange(of: lib.zoomed) { z in
             guard z, fullImage == nil, !loadingFull, let item = lib.focusedItem, !item.isVideo else { return }
-            Task { await loadFull(item.url) }
+            Task { await loadFull(item.url, rotation: item.ann.rotation) }
         }
     }
 
-    private func loadFull(_ url: URL) async {
+    private func loadFull(_ url: URL, rotation: Int) async {
         loadingFull = true
         let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let cg = await Task.detached(priority: .userInitiated) { ImageLoader.fullImage(url: url) }.value
+        let loaded = await Task.detached(priority: .userInitiated) { () -> (raw: NSImage, display: NSImage)? in
+            guard let cg = ImageLoader.fullImage(url: url) else { return nil }
+            let raw = ImageLoader.nsImage(cg, scale: scale)
+            let disp = rotation != 0 ? ImageLoader.rotatedImage(raw, degrees: rotation) : raw
+            return (raw, disp)
+        }.value
         guard lib.focusID == url else { return }
         loadingFull = false
-        if let cg { fullImage = ImageLoader.nsImage(cg, scale: scale) }
+        if let loaded {
+            fullImage = loaded.raw
+            let curRot = lib.focusedItem?.ann.rotation ?? rotation
+            if curRot == rotation {
+                displayImage = loaded.display
+                displayRotation = rotation
+            } else {
+                displayImage = computeRotated(loaded.raw, rotation: curRot, isVideo: false)
+                displayRotation = curRot
+            }
+        }
     }
 }
 
-// MARK: - Нативний плавний зум у точку курсора + перегортання тачпадом
+// MARK: - Різкі GPU-переходи слайдшоу (без затемнення й розмиття)
+
+private final class SharpSlideshowNSView: NSView {
+    private let outgoingHost = CALayer()
+    private let outgoingImg = CALayer()
+    private let incomingHost = CALayer()
+    private let incomingImg = CALayer()
+
+    private var currentID: URL? = nil
+    private var currentCG: CGImage? = nil
+    private var animGeneration: Int = 0
+    private var isFullscreenMode: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        guard let root = layer else { return }
+        root.masksToBounds = true
+
+        outgoingHost.zPosition = 0
+        outgoingHost.masksToBounds = true
+        outgoingHost.isOpaque = true
+        outgoingHost.opacity = 1.0
+        outgoingHost.isHidden = true
+
+        outgoingImg.contentsGravity = .resizeAspect
+        outgoingImg.minificationFilter = .trilinear
+        outgoingImg.magnificationFilter = .linear
+        outgoingImg.isOpaque = false
+        outgoingHost.addSublayer(outgoingImg)
+
+        incomingHost.zPosition = 1
+        incomingHost.masksToBounds = true
+        incomingHost.isOpaque = true
+        incomingHost.allowsGroupOpacity = true
+        incomingHost.opacity = 1.0
+
+        incomingImg.contentsGravity = .resizeAspect
+        incomingImg.minificationFilter = .trilinear
+        incomingImg.magnificationFilter = .linear
+        incomingImg.isOpaque = false
+        incomingHost.addSublayer(incomingImg)
+
+        root.addSublayer(outgoingHost)
+        root.addSublayer(incomingHost)
+
+        applyBackground(isFullscreen: false)
+        syncBackingScale()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var backingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    }
+
+    private func syncBackingScale() {
+        let s = backingScale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = s
+        outgoingHost.contentsScale = s
+        outgoingImg.contentsScale = s
+        incomingHost.contentsScale = s
+        incomingImg.contentsScale = s
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncBackingScale()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncBackingScale()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outgoingHost.frame = bounds
+        outgoingImg.frame = outgoingHost.bounds
+        incomingHost.frame = bounds
+        incomingImg.frame = incomingHost.bounds
+        CATransaction.commit()
+    }
+
+    func applyBackground(isFullscreen: Bool) {
+        isFullscreenMode = isFullscreen
+        let bg = (isFullscreen ? NSColor.black : NSColor(white: 0.08, alpha: 1.0)).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.backgroundColor = bg
+        outgoingHost.backgroundColor = bg
+        incomingHost.backgroundColor = bg
+        CATransaction.commit()
+    }
+
+    func show(image: NSImage, imageID: URL?, transition: SlideshowTransition, duration: Double, isFullscreen: Bool) {
+        if isFullscreen != isFullscreenMode {
+            applyBackground(isFullscreen: isFullscreen)
+        }
+        syncBackingScale()
+        var rect = NSRect(origin: .zero, size: image.size)
+        guard let nextCG = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return }
+
+        // First image or same imageID update (e.g. full-res upgrade or rotation)
+        if currentID == nil || currentID == imageID {
+            animGeneration += 1
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingHost.removeAllAnimations()
+            incomingHost.removeAllAnimations()
+            outgoingHost.isHidden = true
+            outgoingImg.contents = nil
+            outgoingHost.transform = CATransform3DIdentity
+            incomingHost.opacity = 1.0
+            incomingHost.transform = CATransform3DIdentity
+            incomingImg.contents = nextCG
+            CATransaction.commit()
+            currentID = imageID
+            currentCG = nextCG
+            return
+        }
+
+        let prevCG = currentCG
+        currentID = imageID
+        currentCG = nextCG
+
+        animGeneration += 1
+        let gen = animGeneration
+
+        if transition == .none || prevCG == nil || duration <= 0.01 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingHost.removeAllAnimations()
+            incomingHost.removeAllAnimations()
+            outgoingHost.isHidden = true
+            outgoingImg.contents = nil
+            outgoingHost.transform = CATransform3DIdentity
+            incomingHost.opacity = 1.0
+            incomingHost.transform = CATransform3DIdentity
+            incomingImg.contents = nextCG
+            CATransaction.commit()
+            return
+        }
+
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        // Place sharp outgoing image on z=0 at FULL opacity=1.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outgoingHost.removeAllAnimations()
+        incomingHost.removeAllAnimations()
+        outgoingHost.frame = bounds
+        outgoingImg.frame = outgoingHost.bounds
+        outgoingImg.contents = prevCG
+        outgoingHost.opacity = 1.0
+        outgoingHost.transform = CATransform3DIdentity
+        outgoingHost.isHidden = false
+
+        // Place sharp incoming image on opaque z=1 host
+        incomingHost.frame = bounds
+        incomingImg.frame = incomingHost.bounds
+        incomingImg.contents = nextCG
+        if transition == .fade {
+            incomingHost.opacity = 0.0
+            incomingHost.transform = CATransform3DIdentity
+        } else {
+            incomingHost.opacity = 1.0
+            incomingHost.transform = CATransform3DMakeTranslation(bounds.width, 0, 0)
+        }
+        CATransaction.commit()
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.animGeneration == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.outgoingHost.isHidden = true
+            self.outgoingImg.contents = nil
+            self.outgoingHost.transform = CATransform3DIdentity
+            self.incomingHost.opacity = 1.0
+            self.incomingHost.transform = CATransform3DIdentity
+            CATransaction.commit()
+        }
+
+        if transition == .fade {
+            // Mathematically exact linear dissolve: outgoing stays at 1.0, incoming fades 0 -> 1 (0% dimming)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.0
+            fade.toValue = 1.0
+            fade.duration = duration
+            fade.timingFunction = timing
+            incomingHost.add(fade, forKey: "slideshowFade")
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            incomingHost.opacity = 1.0
+            CATransaction.commit()
+        } else {
+            let w = bounds.width
+            let outSlide = CABasicAnimation(keyPath: "transform.translation.x")
+            outSlide.fromValue = 0.0
+            outSlide.toValue = -w
+            outSlide.duration = duration
+            outSlide.timingFunction = timing
+            outgoingHost.add(outSlide, forKey: "slideshowOutSlide")
+
+            let inSlide = CABasicAnimation(keyPath: "transform.translation.x")
+            inSlide.fromValue = w
+            inSlide.toValue = 0.0
+            inSlide.duration = duration
+            inSlide.timingFunction = timing
+            incomingHost.add(inSlide, forKey: "slideshowInSlide")
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingHost.transform = CATransform3DMakeTranslation(-w, 0, 0)
+            incomingHost.transform = CATransform3DIdentity
+            CATransaction.commit()
+        }
+        CATransaction.commit()
+    }
+}
+
+private struct SharpSlideshowView: NSViewRepresentable {
+    let image: NSImage
+    let imageID: URL?
+    let transition: SlideshowTransition
+    let duration: Double
+    let isFullscreen: Bool
+
+    func makeNSView(context: Context) -> SharpSlideshowNSView {
+        let v = SharpSlideshowNSView(frame: .zero)
+        v.show(image: image, imageID: imageID, transition: transition, duration: duration, isFullscreen: isFullscreen)
+        return v
+    }
+
+    func updateNSView(_ nsView: SharpSlideshowNSView, context: Context) {
+        nsView.show(image: image, imageID: imageID, transition: transition, duration: duration, isFullscreen: isFullscreen)
+    }
+}
+
+// MARK: - Нативний плавний GPU-зум (120Hz) у точку курсора + перегортання тачпадом
 
 private final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
@@ -180,14 +500,30 @@ private final class CenteringClipView: NSClipView {
 }
 
 private final class ZoomImageCanvasView: NSView {
-    var image: NSImage? {
-        didSet { needsDisplay = true }
+    private var currentImage: NSImage? = nil
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.contentsGravity = .resize
+        layer?.minificationFilter = .trilinear
+        layer?.magnificationFilter = .linear
+        layer?.isOpaque = false
     }
+    required init?(coder: NSCoder) { fatalError() }
+
     override var isOpaque: Bool { false }
-    override func draw(_ dirtyRect: NSRect) {
-        guard let image else { return }
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
+
+    func updateImage(_ img: NSImage) {
+        if currentImage === img { return }
+        currentImage = img
+        var rect = NSRect(origin: .zero, size: img.size)
+        let cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = cg
+        CATransaction.commit()
     }
 }
 
@@ -206,6 +542,13 @@ private final class SmoothZoomScrollView: NSScrollView {
     private var lastLayoutSize: NSSize = .zero
     private var lastAspect: CGFloat = 0
     private let canvas = ZoomImageCanvasView(frame: .zero)
+
+    private var zoomAnimTimer: Timer? = nil
+    private var animTargetMag: CGFloat = 1.0
+    private var animAnchorDoc: NSPoint = .zero
+    private var animLastTick: TimeInterval = 0
+    private var lastReportTime: TimeInterval = 0
+    private var lastReportedMag: Double = 1.0
 
     private var swipeAccumX: CGFloat = 0
     private var swipeTriggeredForGesture = false
@@ -227,39 +570,132 @@ private final class SmoothZoomScrollView: NSScrollView {
         magnification = 1.0
         scrollerStyle = .overlay
 
-        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnify), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
-        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnify), name: NSScrollView.didEndLiveMagnifyNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnifyStart), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleLiveMagnifyEnd), name: NSScrollView.didEndLiveMagnifyNotification, object: self)
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        stopZoomAnimation()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func reportMagnification(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let m = Double(magnification)
+        if !force && (now - lastReportTime < 0.035 || abs(m - lastReportedMag) < 0.006) {
+            return
+        }
+        lastReportTime = now
+        lastReportedMag = m
+        DispatchQueue.main.async { [weak self] in
+            self?.onMagnificationChanged?(m)
+        }
+    }
+
+    @objc private func handleLiveMagnifyStart() {
+        stopZoomAnimation()
+        reportMagnification(force: true)
+    }
+
+    @objc private func handleLiveMagnifyEnd() {
+        animTargetMag = magnification
+        reportMagnification(force: true)
+    }
 
     override func magnify(with event: NSEvent) {
+        stopZoomAnimation()
         super.magnify(with: event)
-        handleLiveMagnify()
+        animTargetMag = magnification
+        reportMagnification(force: event.phase == .ended || event.phase == .cancelled)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        let ptInDoc = canvas.convert(event.locationInWindow, from: nil)
+        let nextMag: CGFloat = (zoomAnimTimer != nil ? animTargetMag : magnification) > 1.05 ? 1.0 : 2.5
+        animateZoom(to: nextMag, centeredAt: ptInDoc)
     }
 
     func setImage(_ img: NSImage, resetZoom: Bool) {
-        canvas.image = img
+        canvas.updateImage(img)
         let s = img.size
         let aspect = (s.width > 0 && s.height > 0) ? (s.width / s.height) : 1.0
         if resetZoom {
+            stopZoomAnimation()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             magnification = 1.0
+            CATransaction.commit()
+            animTargetMag = 1.0
             lastAspect = aspect
             updateCanvasFitFrame(aspect: aspect, forceCenter: true)
+            reportMagnification(force: true)
         } else if abs(aspect - lastAspect) > 0.005 || canvas.frame.size.width < 10 {
             lastAspect = aspect
             updateCanvasFitFrame(aspect: aspect, forceCenter: magnification <= 1.01)
         }
     }
 
-    func applyCommandZoom(_ target: Double) {
-        let clamped = CGFloat(max(1.0, min(8.0, target)))
-        let centerInDoc = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            self.animator().setMagnification(clamped, centeredAt: centerInDoc)
+    private func animateZoom(to target: CGFloat, centeredAt docPoint: NSPoint) {
+        let clamped = max(1.0, min(8.0, target))
+        animTargetMag = clamped
+        animAnchorDoc = docPoint
+        if abs(magnification - clamped) < 0.003 {
+            stopZoomAnimation()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            setMagnification(clamped, centeredAt: clamped <= 1.01 ? NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY) : docPoint)
+            CATransaction.commit()
+            reportMagnification(force: true)
+            return
         }
+        if zoomAnimTimer == nil {
+            animLastTick = ProcessInfo.processInfo.systemUptime
+            let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+                self?.stepZoomAnimation()
+            }
+            RunLoop.main.add(t, forMode: .common)
+            zoomAnimTimer = t
+        }
+    }
+
+    private func stepZoomAnimation() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = CGFloat(min(0.05, max(0.001, now - animLastTick)))
+        animLastTick = now
+
+        let cur = magnification
+        let target = animTargetMag
+        let alpha = 1.0 - exp(-dt * 18.0)
+        var next = cur + (target - cur) * alpha
+
+        if abs(target - next) < 0.004 {
+            next = target
+            stopZoomAnimation()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let anchor = target <= 1.01 ? NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY) : animAnchorDoc
+            setMagnification(next, centeredAt: anchor)
+            CATransaction.commit()
+            reportMagnification(force: true)
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let anchor = target <= 1.01 ? NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY) : animAnchorDoc
+        setMagnification(next, centeredAt: anchor)
+        CATransaction.commit()
+        reportMagnification(force: false)
+    }
+
+    private func stopZoomAnimation() {
+        zoomAnimTimer?.invalidate()
+        zoomAnimTimer = nil
+    }
+
+    func applyCommandZoom(_ target: Double) {
+        let centerInDoc = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        animateZoom(to: CGFloat(target), centeredAt: centerInDoc)
     }
 
     override func layout() {
@@ -286,22 +722,29 @@ private final class SmoothZoomScrollView: NSScrollView {
             fitW = availW
             fitH = availW / aspect
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         canvas.frame = NSRect(origin: .zero, size: NSSize(width: fitW.rounded(), height: fitH.rounded()))
         if forceCenter {
             let origin = NSPoint(x: (canvas.frame.width - contentView.bounds.width) * 0.5, y: (canvas.frame.height - contentView.bounds.height) * 0.5)
             contentView.setBoundsOrigin(origin)
             reflectScrolledClipView(contentView)
         }
-    }
-
-    @objc private func handleLiveMagnify() {
-        let m = Double(magnification)
-        DispatchQueue.main.async { [weak self] in
-            self?.onMagnificationChanged?(m)
-        }
+        CATransaction.commit()
     }
 
     override func scrollWheel(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.contains(.option) || mods.contains(.command) {
+            let dy = event.scrollingDeltaY
+            if abs(dy) > 0.01 {
+                let scaleFactor: CGFloat = event.hasPreciseScrollingDeltas ? exp(dy * 0.012) : (dy > 0 ? 1.18 : (1.0 / 1.18))
+                let base = zoomAnimTimer != nil ? animTargetMag : magnification
+                let ptInDoc = canvas.convert(event.locationInWindow, from: nil)
+                animateZoom(to: base * scaleFactor, centeredAt: ptInDoc)
+            }
+            return
+        }
         if magnification > 1.02 {
             super.scrollWheel(with: event)
             return
@@ -346,19 +789,12 @@ private final class SmoothZoomScrollView: NSScrollView {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             let ptInDoc = canvas.convert(event.locationInWindow, from: nil)
-            let nextMag: CGFloat = magnification > 1.05 ? 1.0 : 2.5
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.2
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                self.animator().setMagnification(nextMag, centeredAt: ptInDoc)
-            } completionHandler: { [weak self] in
-                guard let self else { return }
-                let m = Double(self.magnification)
-                DispatchQueue.main.async { self.onMagnificationChanged?(m) }
-            }
+            let nextMag: CGFloat = (zoomAnimTimer != nil ? animTargetMag : magnification) > 1.05 ? 1.0 : 2.5
+            animateZoom(to: nextMag, centeredAt: ptInDoc)
             return
         }
         if magnification > 1.01 {
+            stopZoomAnimation()
             lastPanPoint = event.locationInWindow
             NSCursor.closedHand.push()
         } else {
@@ -390,6 +826,23 @@ private final class SmoothZoomScrollView: NSScrollView {
         } else {
             super.mouseUp(with: event)
         }
+    }
+}
+
+private struct ZoomPercentageButton: View {
+    @ObservedObject var zoomDisplay: ZoomDisplayState
+    let accent: Color
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            Text(zoomDisplay.zoomed ? "\(Int((zoomDisplay.scale * 100).rounded()))%" : tr("Вмістити", "Fit"))
+                .font(.caption.bold())
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(zoomDisplay.zoomed ? accent : Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .help(tr("250% / Вмістити (Z)", "250% / Fit (Z)"))
     }
 }
 
@@ -563,14 +1016,9 @@ struct PreviewHUD: View {
                     Divider().frame(height: 16)
                     HStack(spacing: 6) {
                         Button { lib.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(.plain).help(tr("Зменшити (-)", "Zoom out (-)"))
-                        Button {
+                        ZoomPercentageButton(zoomDisplay: lib.zoomDisplay, accent: lib.theme.accent) {
                             lib.toggleZoom()
-                        } label: {
-                            Text(lib.zoomed ? "\(Int((lib.zoomScale * 100).rounded()))%" : tr("Вмістити", "Fit"))
-                                .font(.caption.bold())
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(lib.zoomed ? lib.theme.accent : Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        }.buttonStyle(.plain).help(tr("250% / Вмістити (Z)", "250% / Fit (Z)"))
+                        }
                         Button { lib.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(.plain).help(tr("Збільшити (=)", "Zoom in (=)"))
                     }
                 }
@@ -598,9 +1046,17 @@ struct PreviewHUD: View {
                                 }
                             }
                         }
+                        Menu(tr("Час переходу", "Transition Duration")) {
+                            ForEach([0.2, 0.4, 0.65, 1.0, 1.5, 2.0, 3.0], id: \.self) { d in
+                                Button { lib.slideshowTransitionDuration = d } label: {
+                                    let label = "\(d.formatted(.number.precision(.fractionLength(0...2))))\(tr("с", "s"))"
+                                    Text(abs(lib.slideshowTransitionDuration - d) < 0.05 ? "✓ \(label)" : label)
+                                }
+                            }
+                        }
                     } label: {
                         Text("\(Int(lib.slideshowInterval.rounded()))\(tr("с", "s"))").font(.caption.bold())
-                    }.menuStyle(.borderlessButton).fixedSize()
+                    }.menuStyle(.borderlessButton).fixedSize().id(lib.language)
                     Button { lib.toggleFullscreen() } label: {
                         Image(systemName: lib.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     }.buttonStyle(.plain).help(lib.isFullscreen ? tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") : tr("Повний екран (F)", "Fullscreen (F)"))

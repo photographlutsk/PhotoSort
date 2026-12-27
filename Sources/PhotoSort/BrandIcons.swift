@@ -195,7 +195,7 @@ struct SharePopoverView: View {
                                 .interpolation(.high)
                                 .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(target == .system ? tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…") : target.title)
+                                Text(tr("Обрати отримувача / AirDrop…", "Choose Recipient / AirDrop…"))
                                     .font(.callout.weight(.medium))
                                     .foregroundStyle(.primary)
                                 Text(target.displaySubtitle)

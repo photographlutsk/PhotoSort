@@ -43,12 +43,19 @@ struct ContentView: View {
             let library = lib
             keyMonitor.start { [weak library] e in library?.handleKey(e) ?? false }
             keyMonitor.startMagnify { [weak library] delta in library?.handleMagnify(delta) ?? false }
+            keyMonitor.startMouseMove { [weak library] e in library?.handleFullscreenMouseMove(e) }
             lib.restoreLastFolder()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in
             lib.handleWindowFullscreenChange(true)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+            lib.handleWindowFullscreenChange(true)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
+            lib.handleWindowFullscreenChange(false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             lib.handleWindowFullscreenChange(false)
         }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
@@ -86,6 +93,7 @@ struct MainToolbar: ToolbarContent {
                     Label(tab.title, systemImage: tab.icon).tag(tab)
                 }
             }
+            .id(lib.language)
             .pickerStyle(.segmented)
             .frame(width: 280)
         }
@@ -97,6 +105,7 @@ struct MainToolbar: ToolbarContent {
                 Divider()
                 Picker(tr("Порядок", "Order"), selection: $lib.ascending) { Text(tr("За зростанням", "Ascending")).tag(true); Text(tr("За спаданням", "Descending")).tag(false) }.pickerStyle(.inline)
             } label: { Label(tr("Сортування", "Sort"), systemImage: "arrow.up.arrow.down") }
+            .id(lib.language)
             Button { lib.toggleStarFilter() } label: {
                 Image(systemName: lib.ratingOnlyActive ? "star.fill" : "star")
                     .foregroundStyle(lib.ratingOnlyActive ? Color.orange : Color.primary)
@@ -110,6 +119,7 @@ struct MainToolbar: ToolbarContent {
                 Picker(tr("Мітка", "Label"), selection: $lib.labelFilter) { Text(tr("Будь-яка", "Any")).tag(ColorLabel?.none); ForEach(ColorLabel.allCases) { l in Text(l.title).tag(Optional(l)) } }.pickerStyle(.inline)
                 Divider(); Button(tr("Скинути фільтри", "Reset Filters")) { lib.resetFilters() }
             } label: { Label(tr("Фільтр", "Filter"), systemImage: lib.filterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+            .id(lib.language)
             HStack(spacing: 4) { Image(systemName: "photo").font(.system(size: 9)); Slider(value: $lib.thumbSize, in: 90...420).frame(width: 90); Image(systemName: "photo").font(.system(size: 14)) }.foregroundStyle(.secondary)
 
             Button { lib.toggleFullscreen() } label: {
@@ -140,9 +150,18 @@ struct MainToolbar: ToolbarContent {
                         }
                     }
                 }
+                Menu(tr("Час переходу", "Transition Duration")) {
+                    ForEach([0.2, 0.4, 0.65, 1.0, 1.5, 2.0, 3.0], id: \.self) { d in
+                        Button { lib.slideshowTransitionDuration = d } label: {
+                            let label = "\(d.formatted(.number.precision(.fractionLength(0...2)))) \(tr("с", "s"))"
+                            Text(abs(lib.slideshowTransitionDuration - d) < 0.05 ? "✓ \(label)" : label)
+                        }
+                    }
+                }
             } label: {
                 Label(tr("Слайдшоу", "Slideshow"), systemImage: lib.isSlideshowRunning ? "pause.circle.fill" : "play.circle")
             }
+            .id(lib.language)
             .help(tr("Слайдшоу (S)", "Slideshow (S)"))
             .disabled(lib.visible.isEmpty)
 
@@ -159,6 +178,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Label(tr("Поворот", "Rotate"), systemImage: "rotate.right")
             }
+            .id(lib.language)
             .help(tr("Поворот і автоматичний аналіз орієнтації фото", "Rotate and auto-orient photos"))
             .disabled(lib.folderURL == nil)
 
@@ -175,11 +195,19 @@ struct MainToolbar: ToolbarContent {
                 Divider()
                 Button(tr("Експорт…", "Export…")) { lib.showExport = true }
                 Button(tr("Метадані…", "Metadata…")) { lib.metadataTargets = lib.targetItems }.disabled(lib.targetItems.isEmpty)
+                Button(tr("Гарячі клавіші…", "Keyboard Shortcuts…")) { lib.showShortcuts = true }
                 Divider()
                 Button(tr("Вибрати всі (⌘A)", "Select All (⌘A)")) { lib.selectAll() }
                 Button(tr("Інвертувати вибір", "Invert Selection")) { lib.invertSelection() }
                 Button(tr("Зняти всі позначки (\(lib.taggedCount))", "Clear All Tags (\(lib.taggedCount))")) { lib.clearAllTags() }.disabled(lib.taggedCount == 0)
-            } label: { Label(tr("Дії", "Actions"), systemImage: "ellipsis.circle") }.disabled(lib.folderURL == nil)
+            } label: { Label(tr("Дії", "Actions"), systemImage: "ellipsis.circle") }
+            .id(lib.language)
+            .disabled(lib.folderURL == nil)
+
+            Button { lib.showShortcuts = true } label: {
+                Label(tr("Клавіатура", "Shortcuts"), systemImage: "keyboard")
+            }
+            .help(tr("Налаштування гарячих клавіш (⌘,)", "Customize keyboard shortcuts (⌘,)"))
 
             Menu {
                 ForEach(AppTheme.allCases) { t in
@@ -190,6 +218,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Label(tr("Тема", "Theme"), systemImage: "paintpalette")
             }
+            .id(lib.language)
             .help(tr("Вибір теми оформлення", "Choose theme"))
 
             Menu {
@@ -201,6 +230,7 @@ struct MainToolbar: ToolbarContent {
             } label: {
                 Label(lib.language.shortCode, systemImage: "globe")
             }
+            .id(lib.language)
             .help(tr("Мова інтерфейсу (Українська / English)", "Interface language (Ukrainian / English)"))
 
             Button { lib.showSharePopover.toggle() } label: {

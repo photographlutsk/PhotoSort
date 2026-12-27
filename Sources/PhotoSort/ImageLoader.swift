@@ -114,7 +114,7 @@ final class PreviewCache: @unchecked Sendable {
     static let shared = PreviewCache()
     private let cache = NSCache<NSURL, NSImage>(); private let queue = OperationQueue()
     init() {
-        cache.countLimit = 4; cache.totalCostLimit = 120 * 1024 * 1024
+        cache.countLimit = 6; cache.totalCostLimit = 220 * 1024 * 1024
         queue.name = "previews"; queue.maxConcurrentOperationCount = 3; queue.qualityOfService = .userInitiated
     }
     func cached(_ url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }

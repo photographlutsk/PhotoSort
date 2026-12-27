@@ -63,6 +63,14 @@ struct PhotoSortApp: App {
                             }
                         }
                     }
+                    Menu(tr("Час переходу", "Transition Duration")) {
+                        ForEach([0.2, 0.4, 0.65, 1.0, 1.5, 2.0, 3.0], id: \.self) { d in
+                            Button { lib.slideshowTransitionDuration = d } label: {
+                                let label = "\(d.formatted(.number.precision(.fractionLength(0...2)))) \(tr("с", "s"))"
+                                Text(abs(lib.slideshowTransitionDuration - d) < 0.05 ? "✓ \(label)" : label)
+                            }
+                        }
+                    }
                 }
                 Divider()
                 Button(tr("Вибрати всі позначені (\(lib.taggedCount))", "Select All Tagged (\(lib.taggedCount))")) { lib.selectTagged() }.disabled(lib.taggedCount == 0)
@@ -93,7 +101,11 @@ struct PhotoSortApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true) }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        AppLanguage.applySystemMenuLanguage(AppLanguage.current)
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidResignActive(_ notification: Notification) { PreviewCache.shared.clear() }
     func applicationWillTerminate(_ notification: Notification) {
@@ -106,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class KeyMonitor {
     private var monitor: Any?
     private var magnifyMonitor: Any?
+    private var mouseMoveMonitor: Any?
     func start(_ handler: @escaping (NSEvent) -> Bool) {
         stopKey()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -122,8 +135,16 @@ final class KeyMonitor {
             return handler(event.magnification) ? nil : event
         }
     }
+    func startMouseMove(_ handler: @escaping (NSEvent) -> Void) {
+        stopMouseMove()
+        mouseMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { event in
+            handler(event)
+            return event
+        }
+    }
     private func stopKey() { if let m = monitor { NSEvent.removeMonitor(m); monitor = nil } }
     private func stopMagnify() { if let m = magnifyMonitor { NSEvent.removeMonitor(m); magnifyMonitor = nil } }
-    func stop() { stopKey(); stopMagnify() }
+    private func stopMouseMove() { if let m = mouseMoveMonitor { NSEvent.removeMonitor(m); mouseMoveMonitor = nil } }
+    func stop() { stopKey(); stopMagnify(); stopMouseMove() }
     deinit { stop() }
 }

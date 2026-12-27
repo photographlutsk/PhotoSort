@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import json
 import math
 import time
 import ctypes
@@ -26,6 +27,7 @@ import shutil
 import string
 import platform
 import subprocess
+from collections import OrderedDict
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -40,7 +42,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QGuiApplication, QPixmap, QImage, QIcon, QColor, QPainter, QPainterPath,
-    QPen, QBrush, QFont, QFontMetrics, QKeySequence, QShortcut,
+    QPen, QBrush, QFont, QFontMetrics, QKeySequence, QShortcut, QKeyEvent,
     QDrag, QWheelEvent, QPolygonF
 )
 from PySide6.QtWidgets import (
@@ -619,6 +621,13 @@ def make_icon(name: str, color_hex: str = "#e5e7eb", size: int = 18) -> QIcon:
         p.drawEllipse(QRectF(s * 0.34, 2.6, s * 0.32, s - 5.2))
         p.drawLine(QPointF(2.8, s / 2.0), QPointF(s - 2.8, s / 2.0))
 
+    elif name == "keyboard":
+        p.drawRoundedRect(QRectF(1.8, 4.2, s - 3.6, s - 8.4), 2.2, 2.2)
+        for row_y in (7.0, 9.8):
+            for kx in (4.6, 7.6, 10.6, 13.4):
+                p.drawPoint(QPointF(kx, row_y))
+        p.drawLine(QPointF(5.5, 12.2), QPointF(s - 5.5, 12.2))
+
     p.end()
     return QIcon(pm)
 
@@ -988,10 +997,6 @@ def pil_to_qimage(img: Image.Image, rotation: int = 0) -> QImage:
     return qimg.copy()
 
 
-def pil_to_qpixmap(img: Image.Image, rotation: int = 0) -> QPixmap:
-    return QPixmap.fromImage(pil_to_qimage(img, rotation=rotation))
-
-
 def find_installed_editors() -> List[Tuple[str, str]]:
     """Пошук популярних фоторедакторів на Windows."""
     if os.name != "nt":
@@ -1157,7 +1162,28 @@ class ExportWorker(QRunnable):
 
 
 # ---------------------------------------------------------------------------
-# Плавний зум у точку курсора + перегортання (QGraphicsView)
+class PreviewSignals(QObject):
+    loaded = Signal(str, int, QImage, object)
+
+
+class PreviewWorker(QRunnable):
+    def __init__(self, path: Path, req_id: int, max_side: int, rotation: int, signals: PreviewSignals):
+        super().__init__()
+        self.path = path
+        self.req_id = req_id
+        self.max_side = max_side
+        self.rotation = rotation
+        self.signals = signals
+
+    def run(self) -> None:
+        img, meta = load_pil_image_with_meta(self.path, max_side=self.max_side, fast_raw=True)
+        if img is not None:
+            qimg = pil_to_qimage(img, rotation=self.rotation)
+            self.signals.loaded.emit(str(self.path), self.req_id, qimg, meta)
+
+
+# ---------------------------------------------------------------------------
+# Плавний зум у точку курсора + перегортання + плавні переходи (QGraphicsView)
 # ---------------------------------------------------------------------------
 
 class SmoothZoomView(QGraphicsView):
@@ -1168,16 +1194,17 @@ class SmoothZoomView(QGraphicsView):
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
-        self._prev_pix_item = QGraphicsPixmapItem()
-        self._prev_pix_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        self._prev_pix_item.setZValue(0)
-        self._prev_pix_item.setVisible(False)
-        self._scene.addItem(self._prev_pix_item)
 
         self._pix_item = QGraphicsPixmapItem()
         self._pix_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         self._pix_item.setZValue(1)
         self._scene.addItem(self._pix_item)
+
+        self._transition_mode = "fade"
+        self._trans_active = False
+        self._trans_progress = 0.0
+        self._trans_old_frame: Optional[QPixmap] = None
+        self._trans_new_frame: Optional[QPixmap] = None
 
         self._fade_anim = QVariantAnimation(self)
         self._fade_anim.setDuration(650)
@@ -1190,79 +1217,199 @@ class SmoothZoomView(QGraphicsView):
         self.setBackgroundBrush(QColor("#141414"))
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._zoom = 1.0
+        self._fit_scale = 1.0
+        self._target_zoom = 1.0
+        self._zoom_anchor_scene: Optional[QPointF] = None
+        self._zoom_anchor_view: Optional[QPointF] = None
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setInterval(16)
+        self._zoom_timer.timeout.connect(self._step_zoom_anim)
+        self._zoom_last_ts = 0.0
         self._last_swipe_ts = 0.0
 
+    def set_transition_duration(self, duration_ms: int) -> None:
+        self._fade_anim.setDuration(max(150, min(3000, int(duration_ms))))
+
+    def _compose_viewport_frame(self, pm: QPixmap) -> QPixmap:
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw = max(1, int(round(vw * dpr)))
+        ph = max(1, int(round(vh * dpr)))
+        frame = QPixmap(pw, ph)
+        frame.setDevicePixelRatio(dpr)
+        frame.fill(self.backgroundBrush().color())
+        if not pm.isNull():
+            scaled = pm.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            scaled.setDevicePixelRatio(dpr)
+            p = QPainter(frame)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            tx = (vw - scaled.width() / dpr) * 0.5
+            ty = (vh - scaled.height() / dpr) * 0.5
+            p.drawPixmap(QPointF(tx, ty), scaled)
+            p.end()
+        return frame
+
     def _on_fade_step(self, val) -> None:
-        a = float(val)
-        self._pix_item.setOpacity(a)
-        self._prev_pix_item.setOpacity(1.0 - a)
+        self._trans_progress = float(val)
+        self.viewport().update()
 
     def _on_fade_done(self) -> None:
-        self._prev_pix_item.setVisible(False)
-        self._prev_pix_item.setPixmap(QPixmap())
-        self._pix_item.setOpacity(1.0)
+        self._trans_active = False
+        self._trans_old_frame = None
+        self._trans_new_frame = None
+        self._trans_progress = 1.0
+        self.viewport().update()
 
-    def set_pixmap(self, pm: QPixmap, reset: bool = True, crossfade: bool = False) -> None:
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        if not self._trans_active or self._trans_old_frame is None or self._trans_new_frame is None:
+            return
+        painter.save()
+        painter.resetTransform()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        vw = float(self.viewport().width())
+        p = max(0.0, min(1.0, self._trans_progress))
+        if self._transition_mode == "slide":
+            # Both frames at FULL opacity=1.0 -> zero dimming
+            painter.setOpacity(1.0)
+            painter.drawPixmap(QPointF(-vw * p, 0.0), self._trans_old_frame)
+            painter.drawPixmap(QPointF(vw * (1.0 - p), 0.0), self._trans_new_frame)
+        else:
+            # Outgoing stays opaque at 1.0; incoming dissolves 0 -> 1 on top -> zero dimming & zero blur
+            painter.setOpacity(1.0)
+            painter.drawPixmap(QPointF(0.0, 0.0), self._trans_old_frame)
+            painter.setOpacity(p)
+            painter.drawPixmap(QPointF(0.0, 0.0), self._trans_new_frame)
+        painter.restore()
+
+    def set_pixmap(self, pm: QPixmap, reset: bool = True, transition: str = "none") -> None:
         self._fade_anim.stop()
         old_pm = self._pix_item.pixmap()
-        if crossfade and not old_pm.isNull() and not pm.isNull():
-            self._prev_pix_item.setPixmap(old_pm)
-            self._prev_pix_item.setPos(
-                (pm.width() - old_pm.width()) / 2.0,
-                (pm.height() - old_pm.height()) / 2.0,
-            )
-            self._prev_pix_item.setOpacity(1.0)
-            self._prev_pix_item.setVisible(True)
+        if transition in ("fade", "slide") and not old_pm.isNull() and not pm.isNull() and self.viewport().width() > 2 and self.viewport().height() > 2:
+            self._transition_mode = transition
+            self._trans_old_frame = self._compose_viewport_frame(old_pm)
+            self._trans_new_frame = self._compose_viewport_frame(pm)
+            self._trans_progress = 0.0
+            self._trans_active = True
             self._pix_item.setPixmap(pm)
-            self._pix_item.setPos(0, 0)
-            self._pix_item.setOpacity(0.0)
+            self._pix_item.setPos(0.0, 0.0)
+            self._pix_item.setOpacity(1.0)
             self._scene.setSceneRect(QRectF(pm.rect()))
             if reset:
                 self.fit_to_view()
+            self.viewport().update()
             self._fade_anim.start()
             return
-        self._prev_pix_item.setVisible(False)
-        self._prev_pix_item.setPixmap(QPixmap())
+        self._trans_active = False
+        self._trans_old_frame = None
+        self._trans_new_frame = None
         self._pix_item.setPixmap(pm)
-        self._pix_item.setPos(0, 0)
+        self._pix_item.setPos(0.0, 0.0)
         self._pix_item.setOpacity(1.0)
         self._scene.setSceneRect(QRectF(pm.rect()))
         if reset:
             self.fit_to_view()
+        self.viewport().update()
+
+    def _compute_fit_scale(self) -> float:
+        pm = self._pix_item.pixmap()
+        if pm.isNull():
+            return 1.0
+        vw = max(1, self.viewport().width())
+        vh = max(1, self.viewport().height())
+        return min(vw / max(1, pm.width()), vh / max(1, pm.height()))
+
+    def _apply_zoom_instant(self, z: float, anchor_scene: Optional[QPointF] = None, anchor_view: Optional[QPointF] = None) -> None:
+        pm = self._pix_item.pixmap()
+        if pm.isNull():
+            return
+        z = max(1.0, min(8.0, z))
+        if z <= 1.005:
+            self.resetTransform()
+            self.fitInView(self._pix_item, Qt.AspectRatioMode.KeepAspectRatio)
+            self._zoom = 1.0
+            self._fit_scale = self._compute_fit_scale()
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.zoomChanged.emit(self._zoom)
+            return
+        scale_val = self._fit_scale * z
+        t = self.transform()
+        t.reset()
+        t.scale(scale_val, scale_val)
+        self.setTransform(t)
+        if anchor_scene is not None and anchor_view is not None:
+            cur_view = self.mapFromScene(anchor_scene)
+            delta = cur_view - anchor_view.toPoint()
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + delta.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() + delta.y())
+        self._zoom = z
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.zoomChanged.emit(self._zoom)
+
+    def _step_zoom_anim(self) -> None:
+        now = time.monotonic()
+        dt = min(0.05, max(0.001, now - self._zoom_last_ts))
+        self._zoom_last_ts = now
+        alpha = 1.0 - math.exp(-dt * 16.0)
+        cur = self._zoom
+        nxt = cur + (self._target_zoom - cur) * alpha
+        if abs(self._target_zoom - nxt) < 0.006:
+            nxt = self._target_zoom
+            self._zoom_timer.stop()
+        self._apply_zoom_instant(nxt, self._zoom_anchor_scene, self._zoom_anchor_view)
+
+    def animate_zoom_to(self, target: float, anchor_view_pos: Optional[QPointF] = None) -> None:
+        if self._pix_item.pixmap().isNull():
+            return
+        clamped = max(1.0, min(8.0, float(target)))
+        self._target_zoom = clamped
+        if anchor_view_pos is None:
+            anchor_view_pos = QPointF(self.viewport().width() / 2.0, self.viewport().height() / 2.0)
+        self._zoom_anchor_view = anchor_view_pos
+        self._zoom_anchor_scene = self.mapToScene(anchor_view_pos.toPoint())
+        if abs(self._zoom - clamped) < 0.006:
+            self._zoom_timer.stop()
+            self._apply_zoom_instant(clamped, self._zoom_anchor_scene, self._zoom_anchor_view)
+            return
+        if not self._zoom_timer.isActive():
+            self._zoom_last_ts = time.monotonic()
+            self._zoom_timer.start()
 
     def fit_to_view(self) -> None:
+        self._zoom_timer.stop()
         if self._pix_item.pixmap().isNull():
             return
         self.resetTransform()
         self.fitInView(self._pix_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self._fit_scale = self._compute_fit_scale()
         self._zoom = 1.0
+        self._target_zoom = 1.0
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.zoomChanged.emit(self._zoom)
 
-    def set_zoom(self, target: float) -> None:
+    def set_zoom(self, target: float, smooth: bool = True) -> None:
         if self._pix_item.pixmap().isNull():
             return
-        target = max(1.0, min(8.0, target))
-        if target <= 1.02:
-            self.fit_to_view()
-            return
-        factor = target / self._zoom
-        self.scale(factor, factor)
-        self._zoom = target
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.zoomChanged.emit(self._zoom)
+        if smooth:
+            self.animate_zoom_to(target)
+        else:
+            self._zoom_timer.stop()
+            self._target_zoom = max(1.0, min(8.0, float(target)))
+            self._apply_zoom_instant(self._target_zoom)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self._zoom <= 1.02:
             self.fit_to_view()
+        else:
+            self._fit_scale = self._compute_fit_scale()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if self._pix_item.pixmap().isNull():
@@ -1282,26 +1429,22 @@ class SmoothZoomView(QGraphicsView):
 
         if dy == 0:
             return
-        step = 1.15 if dy > 0 else (1.0 / 1.15)
-        new_zoom = self._zoom * step
+        factor = math.exp(dy * 0.0022) if not pd.isNull() else (1.18 if dy > 0 else (1.0 / 1.18))
+        base = self._target_zoom if self._zoom_timer.isActive() else self._zoom
+        new_zoom = base * factor
         if new_zoom <= 1.03:
-            self.fit_to_view()
-        elif new_zoom <= 8.0:
-            self.scale(step, step)
-            self._zoom = new_zoom
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.zoomChanged.emit(self._zoom)
+            new_zoom = 1.0
+        self.animate_zoom_to(new_zoom, event.position())
         event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:
         if self._pix_item.pixmap().isNull():
             return
-        if self._zoom > 1.05:
-            self.fit_to_view()
+        base = self._target_zoom if self._zoom_timer.isActive() else self._zoom
+        if base > 1.05:
+            self.animate_zoom_to(1.0, event.position())
         else:
-            scene_pos = self.mapToScene(event.position().toPoint())
-            self.set_zoom(2.5)
-            self.centerOn(scene_pos)
+            self.animate_zoom_to(2.5, event.position())
         event.accept()
 
 
@@ -1896,6 +2039,248 @@ class CertificateDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
+# Кастомізація гарячих клавіш (ShortcutsDialog)
+# ---------------------------------------------------------------------------
+
+UA_KEY_MIRROR = {
+    "T": "Е", "Z": "Я", "F": "А", "S": "І", "H": "Р", "I": "Ш",
+    "[": "Х", "]": "Ї", "A": "Ф", "B": "И", "C": "С", "D": "В",
+    "E": "У", "G": "П", "J": "О", "K": "Л", "L": "Д", "M": "Ь",
+    "N": "Т", "O": "Щ", "P": "З", "Q": "Й", "R": "К", "U": "Г",
+    "V": "М", "W": "Ц", "X": "Ч", "Y": "Н",
+}
+
+# (action_id, category_id, uk_title, en_title, default_seq, disable_in_search)
+SHORTCUT_DEFS: List[Tuple[str, str, str, str, str, bool]] = [
+    ("prev_photo", "nav", "Попереднє фото", "Previous Photo", "Left", True),
+    ("next_photo", "nav", "Наступне фото", "Next Photo", "Right", True),
+    ("toggle_preview", "nav", "Відкрити / закрити перегляд", "Open / Close Preview", "Space", True),
+    ("zoom_in", "view", "Збільшити", "Zoom In", "=", True),
+    ("zoom_out", "view", "Зменшити", "Zoom Out", "-", True),
+    ("zoom_toggle", "view", "Збільшити / Вмістити", "Zoom / Fit", "Z", True),
+    ("zoom_reset", "view", "Скинути масштаб (Вмістити)", "Reset Zoom (Fit)", "Ctrl+0", False),
+    ("toggle_info", "view", "Панель інформації", "Toggle Info Panel", "I", True),
+    ("toggle_sidebar", "view", "Диски й папки", "Toggle Sidebar", "Ctrl+Alt+S", False),
+    ("next_theme", "view", "Наступна тема", "Next Theme", "Alt+T", False),
+    ("toggle_fullscreen", "fs", "Повний екран", "Toggle Fullscreen", "F", True),
+    ("toggle_slideshow", "fs", "Слайдшоу (Старт / Пауза)", "Slideshow (Start / Pause)", "S", True),
+    ("start_fs_slideshow", "fs", "Слайдшоу на весь екран", "Start Fullscreen Slideshow", "Shift+S", True),
+    ("toggle_hud", "fs", "Показати / сховати панель (HUD)", "Toggle Fullscreen HUD", "H", True),
+    ("toggle_tag", "cull", "Позначити / зняти позначку", "Tag / Untag", "T", True),
+    ("select_tagged", "cull", "Вибрати всі позначені", "Select All Tagged", "Ctrl+Shift+T", False),
+    ("clear_tags", "cull", "Зняти всі позначки", "Clear All Tags", "Ctrl+Alt+T", False),
+    ("rotate_left", "cull", "Повернути ліворуч 90°", "Rotate Left 90°", "[", True),
+    ("rotate_right", "cull", "Повернути праворуч 90°", "Rotate Right 90°", "]", True),
+    ("auto_orient", "cull", "Автоповорот (аналіз)", "Auto-Orient (Analyze)", "Alt+R", False),
+    ("open_folder", "files", "Відкрити папку…", "Open Folder…", "Ctrl+O", False),
+    ("open_ingest", "files", "Імпорт з карти пам'яті…", "Import from Memory Card…", "Ctrl+Shift+I", False),
+    ("open_export", "files", "Експорт / Конвертер…", "Export / Convert…", "Ctrl+Shift+E", False),
+    ("open_metadata", "files", "Метадані IPTC…", "IPTC Metadata…", "Ctrl+Alt+M", False),
+    ("open_shortcuts", "files", "Гарячі клавіші…", "Keyboard Shortcuts…", "Ctrl+,", False),
+    ("copy_clip", "files", "Копіювати у буфер", "Copy to Clipboard", "Ctrl+C", True),
+    ("select_all", "files", "Вибрати все", "Select All", "Ctrl+A", True),
+    ("deselect_all", "files", "Зняти вибір", "Deselect All", "Ctrl+D", False),
+    ("copy_tagged", "files", "Копіювати позначені в папку…", "Copy Tagged to Folder…", "Ctrl+Shift+C", False),
+    ("move_tagged", "files", "Перемістити позначені в папку…", "Move Tagged to Folder…", "Ctrl+Shift+M", False),
+    ("new_folder", "files", "Нова папка…", "New Folder…", "Ctrl+Shift+N", False),
+    ("reload_folder", "files", "Оновити папку", "Reload Folder", "F5", False),
+    ("reveal_explorer", "files", "Показати у Провіднику", "Show in Explorer", "Ctrl+Shift+R", False),
+    ("move_trash", "files", "Перемістити у Кошик", "Move to Trash", "Delete", True),
+    ("tab_grid", "tabs", "Вкладка: Сітка", "Tab: Grid", "Ctrl+1", False),
+    ("tab_preview", "tabs", "Вкладка: Перегляд", "Tab: Preview", "Ctrl+2", False),
+    ("tab_convert", "tabs", "Вкладка: Конвертер", "Tab: Convert", "Ctrl+3", False),
+]
+
+SHORTCUT_CAT_TITLES: List[Tuple[str, str, str]] = [
+    ("nav", "Навігація", "Navigation"),
+    ("view", "Перегляд і масштаб", "View & Zoom"),
+    ("fs", "Повний екран і слайдшоу", "Fullscreen & Slideshow"),
+    ("cull", "Відбір і поворот", "Culling & Rotation"),
+    ("files", "Файли та інструменти", "Files & Tools"),
+    ("tabs", "Вкладки", "Tabs"),
+]
+
+
+class ShortcutsDialog(QDialog):
+    def __init__(self, current_map: Dict[str, str], on_apply, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Гарячі клавіші — PhotoSort", "Keyboard Shortcuts — PhotoSort"))
+        self.resize(560, 620)
+        self._defaults = {aid: seq for aid, _, _, _, seq, _ in SHORTCUT_DEFS}
+        self._bindings = dict(self._defaults)
+        for k, v in current_map.items():
+            if k in self._bindings:
+                self._bindings[k] = v
+        self._on_apply = on_apply
+        self._recording_id: Optional[str] = None
+        self._buttons: Dict[str, QPushButton] = {}
+        self._reset_btns: Dict[str, QToolButton] = {}
+        self._rows: List[Tuple[str, str, QWidget]] = []
+
+        root = QVBoxLayout(self)
+        top = QHBoxLayout()
+        lbl_h = QLabel(tr("Гарячі клавіші", "Keyboard Shortcuts"))
+        f = lbl_h.font()
+        f.setBold(True)
+        f.setPointSize(13)
+        lbl_h.setFont(f)
+        top.addWidget(lbl_h)
+        top.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("Пошук дії…", "Search action…"))
+        self.search.setFixedWidth(180)
+        self.search.textChanged.connect(self._filter_rows)
+        top.addWidget(self.search)
+        btn_all = QPushButton(tr("Скинути всі", "Reset All"))
+        btn_all.clicked.connect(self._reset_all)
+        top.addWidget(btn_all)
+        root.addLayout(top)
+
+        self.conflict_lbl = QLabel("")
+        self.conflict_lbl.setWordWrap(True)
+        self.conflict_lbl.setStyleSheet(
+            "background: rgba(245,158,11,40); border: 1px solid rgba(245,158,11,120);"
+            "border-radius: 6px; padding: 6px 10px; font-size: 11.5px;"
+        )
+        self.conflict_lbl.setVisible(False)
+        root.addWidget(self.conflict_lbl)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setSpacing(6)
+        bl.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        for cat_id, uk_cat, en_cat in SHORTCUT_CAT_TITLES:
+            hdr = QLabel(tr(uk_cat, en_cat).upper())
+            hdr.setObjectName("SectionHeader")
+            bl.addWidget(hdr)
+            for aid, cid, uk_t, en_t, def_seq, _ in SHORTCUT_DEFS:
+                if cid != cat_id:
+                    continue
+                row_w = QWidget()
+                rl = QHBoxLayout(row_w)
+                rl.setContentsMargins(6, 2, 6, 2)
+                title_lbl = QLabel(tr(uk_t, en_t))
+                rl.addWidget(title_lbl, 1)
+                rb = QToolButton()
+                rb.setText("↺")
+                rb.setToolTip(tr("Скинути до стандартної клавіші", "Reset to default"))
+                rb.setVisible(self._bindings[aid] != def_seq)
+                rb.clicked.connect(lambda checked=False, a=aid: self._reset_one(a))
+                self._reset_btns[aid] = rb
+                rl.addWidget(rb)
+
+                kb = QPushButton(self._bindings[aid] or "—")
+                kb.setFixedWidth(124)
+                kb.clicked.connect(lambda checked=False, a=aid: self._start_record(a))
+                self._buttons[aid] = kb
+                rl.addWidget(kb)
+                bl.addWidget(row_w)
+                self._rows.append((tr(uk_t, en_t).lower(), aid, row_w))
+
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
+        hint = QLabel(tr("Клікніть по клавіші й натисніть нову комбінацію (Esc — скасувати).", "Click a shortcut and press a new key combination (Esc to cancel)."))
+        hint.setStyleSheet("font-size: 11px; color: #9aa0ab;")
+        root.addWidget(hint)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Готово", "Done"))
+        btns.accepted.connect(self._save_and_close)
+        root.addWidget(btns)
+
+    def _filter_rows(self, text: str) -> None:
+        q = text.strip().lower()
+        for label_l, aid, row_w in self._rows:
+            seq_l = (self._bindings.get(aid) or "").lower()
+            row_w.setVisible(not q or q in label_l or q in seq_l)
+
+    def _start_record(self, aid: str) -> None:
+        if self._recording_id and self._recording_id in self._buttons:
+            prev = self._recording_id
+            self._buttons[prev].setText(self._bindings[prev] or "—")
+        self._recording_id = aid
+        self._buttons[aid].setText(tr("Натисніть…", "Press key…"))
+        self.grabKeyboard()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._recording_id:
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if key in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
+            return
+        aid = self._recording_id
+        self.releaseKeyboard()
+        self._recording_id = None
+        if key == Qt.Key.Key_Escape:
+            self._buttons[aid].setText(self._bindings[aid] or "—")
+            return
+        mods = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.ShiftModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        seq = QKeySequence(int(mods.value) | int(key)).toString(QKeySequence.SequenceFormat.PortableText)
+        if not seq:
+            self._buttons[aid].setText(self._bindings[aid] or "—")
+            return
+        conflict_id = None
+        for other_id, other_seq in list(self._bindings.items()):
+            if other_id != aid and other_seq and other_seq.lower() == seq.lower():
+                self._bindings[other_id] = ""
+                self._buttons[other_id].setText("—")
+                self._reset_btns[other_id].setVisible(True)
+                conflict_id = other_id
+        self._bindings[aid] = seq
+        self._buttons[aid].setText(seq)
+        self._reset_btns[aid].setVisible(seq != self._defaults[aid])
+        if conflict_id:
+            titles = {a: tr(u, e) for a, _, u, e, _, _ in SHORTCUT_DEFS}
+            self.conflict_lbl.setText(
+                tr(
+                    f"«{seq}» перепризначено з «{titles.get(conflict_id, conflict_id)}» на «{titles.get(aid, aid)}».",
+                    f"“{seq}” was reassigned from “{titles.get(conflict_id, conflict_id)}” to “{titles.get(aid, aid)}”.",
+                )
+            )
+            self.conflict_lbl.setVisible(True)
+        else:
+            self.conflict_lbl.setVisible(False)
+        event.accept()
+
+    def _reset_one(self, aid: str) -> None:
+        self._bindings[aid] = self._defaults[aid]
+        self._buttons[aid].setText(self._defaults[aid] or "—")
+        self._reset_btns[aid].setVisible(False)
+        self.conflict_lbl.setVisible(False)
+
+    def _reset_all(self) -> None:
+        for aid, def_seq in self._defaults.items():
+            self._bindings[aid] = def_seq
+            self._buttons[aid].setText(def_seq or "—")
+            self._reset_btns[aid].setVisible(False)
+        self.conflict_lbl.setVisible(False)
+
+    def _save_and_close(self) -> None:
+        if self._recording_id:
+            self.releaseKeyboard()
+            self._recording_id = None
+        custom_only = {k: v for k, v in self._bindings.items() if v != self._defaults[k]}
+        self._on_apply(custom_only)
+        self.accept()
+
+    def reject(self) -> None:
+        if self._recording_id:
+            self.releaseKeyboard()
+            self._recording_id = None
+        super().reject()
+
+
+# ---------------------------------------------------------------------------
 # Головне вікно PhotoSort (1:1 з обома скріншотами macOS PhotoSort)
 # ---------------------------------------------------------------------------
 
@@ -1939,6 +2324,7 @@ class PhotoSortWindow(QMainWindow):
         self.is_fullscreen = False
         self._saved_panels = (True, True)
         self._fullscreen_hud_visible = False
+        self._hud_hovering = False
         self._hud_hide_timer = QTimer(self)
         self._hud_hide_timer.setSingleShot(True)
         self._hud_hide_timer.setInterval(2500)
@@ -1946,15 +2332,38 @@ class PhotoSortWindow(QMainWindow):
         self.slideshow_active = False
         self.slideshow_interval_sec = max(1, min(60, int(self.settings.value("slideshowInterval", 3))))
         saved_tr = str(self.settings.value("slideshowTransition", "fade"))
-        self.slideshow_transition = saved_tr if saved_tr in ("fade", "none") else "fade"
+        self.slideshow_transition = saved_tr if saved_tr in ("fade", "slide", "none") else "fade"
+        try:
+            saved_td = float(self.settings.value("slideshowTransitionDuration", 0.65))
+        except Exception:
+            saved_td = 0.65
+        self.slideshow_transition_duration = max(0.15, min(3.0, saved_td))
         loop_val = self.settings.value("slideshowLoop", True)
         self.slideshow_loop = loop_val if isinstance(loop_val, bool) else str(loop_val).lower() not in ("false", "0")
         self.slideshow_timer = QTimer(self)
         self.slideshow_timer.timeout.connect(self._slideshow_tick)
 
+        self.custom_shortcuts: Dict[str, str] = {}
+        raw_sc = self.settings.value("customShortcuts", "")
+        if raw_sc:
+            try:
+                parsed = json.loads(str(raw_sc))
+                if isinstance(parsed, dict):
+                    self.custom_shortcuts = {str(k): str(v) for k, v in parsed.items()}
+            except Exception:
+                self.custom_shortcuts = {}
+        self._shortcut_objs: List[QShortcut] = []
+        self._text_shortcuts: List[QShortcut] = []
+
+        self.preview_cache: OrderedDict[str, QPixmap] = OrderedDict()
+        self._preview_req_id = 0
+        self._preview_pending: set = set()
+
         self.pool = QThreadPool.globalInstance()
         self.thumb_signals = ThumbSignals()
         self.thumb_signals.loaded.connect(self._on_thumb_loaded)
+        self.preview_signals = PreviewSignals()
+        self.preview_signals.loaded.connect(self._on_preview_loaded)
         self.transfer_signals = TransferSignals()
         self.transfer_signals.progress.connect(self._on_op_progress)
         self.transfer_signals.finished.connect(self._on_op_finished)
@@ -2153,6 +2562,10 @@ class PhotoSortWindow(QMainWindow):
         self.btn_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_more)
 
+        self.btn_shortcuts = self._make_tb_btn(tr("Гарячі клавіші (Ctrl+,)", "Keyboard Shortcuts (Ctrl+,)"))
+        self.btn_shortcuts.clicked.connect(self.open_shortcuts_dialog)
+        tb.addWidget(self.btn_shortcuts)
+
         self.btn_theme = self._make_tb_btn(tr("Вибір теми оформлення", "Choose theme"))
         self.btn_theme.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(self.btn_theme)
@@ -2268,7 +2681,17 @@ class PhotoSortWindow(QMainWindow):
         ss_badge_wrap.addStretch(1)
         pv_grid.addLayout(ss_badge_wrap, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
 
-        # Верхній правий повний екран + хрестик закриття перегляду
+        # Верхній правий вихід із повного екрана + хрестик закриття перегляду
+        self.btn_pv_fs_exit = QPushButton(tr("Вийти з повного екрана (Esc)", "Exit Fullscreen (Esc)"), self.preview_page)
+        self.btn_pv_fs_exit.setStyleSheet(
+            "QPushButton { background: rgba(18,20,24,205); color: #ffffff; border: 1px solid rgba(255,255,255,62);"
+            "border-radius: 14px; padding: 5px 12px; font-size: 11.5px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(61,140,245,220); border-color: #ffffff; }"
+        )
+        self.btn_pv_fs_exit.setVisible(False)
+        self.btn_pv_fs_exit.clicked.connect(self.exit_fullscreen)
+        self.btn_pv_fs_exit.installEventFilter(self)
+
         self.btn_pv_fs = QToolButton(self.preview_page)
         self.btn_pv_fs.setObjectName("PvCloseBtn")
         self.btn_pv_fs.setIcon(make_icon("fullscreen", "#141414", 14))
@@ -2282,10 +2705,12 @@ class PhotoSortWindow(QMainWindow):
         self.btn_pv_close.setFixedSize(28, 28)
         self.btn_pv_close.setToolTip(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
         self.btn_pv_close.clicked.connect(lambda: self.exit_fullscreen() if self.is_fullscreen else self.set_tab(0))
+        self.btn_pv_close.installEventFilter(self)
         close_wrap = QHBoxLayout()
         close_wrap.setContentsMargins(0, 14, 14, 0)
         close_wrap.setSpacing(8)
         close_wrap.addStretch(1)
+        close_wrap.addWidget(self.btn_pv_fs_exit)
         close_wrap.addWidget(self.btn_pv_fs)
         close_wrap.addWidget(self.btn_pv_close)
         pv_grid.addLayout(close_wrap, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
@@ -2293,6 +2718,7 @@ class PhotoSortWindow(QMainWindow):
         # Плаваюча панель HUD внизу перегляду
         self.preview_hud = QFrame(self.preview_page)
         self.preview_hud.setObjectName("PreviewHUD")
+        self.preview_hud.installEventFilter(self)
         hud_outer = QVBoxLayout(self.preview_hud)
         hud_outer.setContentsMargins(10, 7, 10, 7)
         hud_outer.setSpacing(4)
@@ -2403,6 +2829,7 @@ class PhotoSortWindow(QMainWindow):
         hud_wrap.addStretch(1)
         pv_grid.addLayout(hud_wrap, 0, 0, Qt.AlignmentFlag.AlignBottom)
         self.pv_slideshow_badge.raise_()
+        self.btn_pv_fs_exit.raise_()
         self.btn_pv_fs.raise_()
         self.btn_pv_close.raise_()
         self.preview_hud.raise_()
@@ -2678,49 +3105,101 @@ class PhotoSortWindow(QMainWindow):
         sbl.addWidget(self.progress_pct)
         root.addWidget(self.status_bar_frame)
 
-        # Гарячі клавіші (англійська + українська розкладки)
-        self._text_shortcuts: List[QShortcut] = []
-        def _sc(seq, fn, disable_in_search: bool = False):
+        # Гарячі клавіші (налаштовувані + українська розкладка)
+        self._rebuild_shortcuts()
+
+    def _shortcut_handlers(self) -> Dict[str, object]:
+        return {
+            "prev_photo": lambda: self.stack.currentIndex() == 1 and self._step_preview(-1),
+            "next_photo": lambda: self.stack.currentIndex() == 1 and self._step_preview(1),
+            "toggle_preview": self._on_space,
+            "zoom_in": lambda: self.zoom_view.animate_zoom_to(self.zoom_view._target_zoom * 1.35) if self.stack.currentIndex() == 1 else self.size_slider.setValue(min(360, self.size_slider.value() + 24)),
+            "zoom_out": lambda: self.zoom_view.animate_zoom_to(self.zoom_view._target_zoom / 1.35) if self.stack.currentIndex() == 1 else self.size_slider.setValue(max(100, self.size_slider.value() - 24)),
+            "zoom_toggle": self.toggle_zoom_preview,
+            "zoom_reset": lambda: self.stack.currentIndex() == 1 and self.zoom_view.animate_zoom_to(1.0),
+            "toggle_info": self._toggle_info,
+            "toggle_sidebar": self._toggle_sidebar,
+            "next_theme": self._next_theme,
+            "toggle_fullscreen": self.toggle_fullscreen,
+            "toggle_slideshow": self.toggle_slideshow,
+            "start_fs_slideshow": lambda: self.start_slideshow(enter_fullscreen=True),
+            "toggle_hud": self._toggle_fullscreen_hud,
+            "toggle_tag": self.toggle_tag_selected,
+            "select_tagged": self.select_tagged,
+            "clear_tags": self.clear_all_tags,
+            "rotate_left": lambda: self.rotate_selected(-90),
+            "rotate_right": lambda: self.rotate_selected(90),
+            "auto_orient": self.auto_orient_selected,
+            "open_folder": self.choose_folder,
+            "open_ingest": self.open_ingest_dialog,
+            "open_export": self.open_export_dialog,
+            "open_metadata": self.open_metadata_dialog,
+            "open_shortcuts": self.open_shortcuts_dialog,
+            "copy_clip": self.copy_selected_to_clipboard,
+            "select_all": lambda: self.grid.selectAll(),
+            "deselect_all": self._clear_selection,
+            "copy_tagged": lambda: self.transfer_dialog(move=False, tagged_only=True),
+            "move_tagged": lambda: self.transfer_dialog(move=True, tagged_only=True),
+            "new_folder": lambda: self.new_folder_from_selection(tagged_only=False),
+            "reload_folder": lambda: self.current_folder and self.open_folder(self.current_folder),
+            "reveal_explorer": self.reveal_in_explorer,
+            "move_trash": self.trash_selected,
+            "tab_grid": lambda: self.set_tab(0),
+            "tab_preview": lambda: self.set_tab(1),
+            "tab_convert": lambda: self.set_tab(2),
+        }
+
+    def _rebuild_shortcuts(self) -> None:
+        for sc in self._shortcut_objs:
+            sc.setEnabled(False)
+            sc.deleteLater()
+        self._shortcut_objs.clear()
+        self._text_shortcuts.clear()
+
+        handlers = self._shortcut_handlers()
+        def _bind(seq: str, fn, disable_in_search: bool = False):
+            if not seq:
+                return
             sc = QShortcut(QKeySequence(seq), self, fn)
+            self._shortcut_objs.append(sc)
             if disable_in_search:
                 self._text_shortcuts.append(sc)
-            return sc
 
-        _sc("Ctrl+O", self.choose_folder)
-        _sc("Ctrl+Shift+I", self.open_ingest_dialog)
-        _sc("Ctrl+Shift+E", self.open_export_dialog)
-        _sc("Ctrl+A", self.grid.selectAll, True)
-        _sc("Ctrl+C", self.copy_selected_to_clipboard, True)
-        _sc("Ctrl+D", self._clear_selection)
-        _sc("F5", lambda: self.current_folder and self.open_folder(self.current_folder))
-        _sc("T", self.toggle_tag_selected, True)
-        _sc("Е", self.toggle_tag_selected, True)
-        _sc("Z", self.toggle_zoom_preview, True)
-        _sc("Я", self.toggle_zoom_preview, True)
-        _sc("F", self.toggle_fullscreen, True)
-        _sc("А", self.toggle_fullscreen, True)
-        _sc("F11", self.toggle_fullscreen)
-        _sc("S", self.toggle_slideshow, True)
-        _sc("І", self.toggle_slideshow, True)
-        _sc("H", self._toggle_fullscreen_hud, True)
-        _sc("Р", self._toggle_fullscreen_hud, True)
-        _sc("I", self._toggle_info, True)
-        _sc("Ш", self._toggle_info, True)
-        _sc("Escape", self._on_escape)
-        _sc("Return", self.toggle_preview, True)
-        _sc("Space", self._on_space, True)
-        _sc("[", lambda: self.rotate_selected(-90), True)
-        _sc("Х", lambda: self.rotate_selected(-90), True)
-        _sc("]", lambda: self.rotate_selected(90), True)
-        _sc("Ї", lambda: self.rotate_selected(90), True)
-        _sc("Alt+R", self.auto_orient_selected)
-        _sc("Delete", self.trash_selected, True)
-        _sc("Left", lambda: self.stack.currentIndex() == 1 and self._step_preview(-1), True)
-        _sc("Right", lambda: self.stack.currentIndex() == 1 and self._step_preview(1), True)
+        for aid, _, _, _, def_seq, dis_search in SHORTCUT_DEFS:
+            fn = handlers.get(aid)
+            if fn is None:
+                continue
+            seq = self.custom_shortcuts.get(aid, def_seq)
+            if not seq:
+                continue
+            _bind(seq, fn, dis_search)
+            if len(seq) == 1 and seq.upper() in UA_KEY_MIRROR:
+                _bind(UA_KEY_MIRROR[seq.upper()], fn, dis_search)
+
+        # Постійні системні клавіші
+        _bind("F11", self.toggle_fullscreen, False)
+        _bind("Escape", self._on_escape, False)
+        _bind("Return", self.toggle_preview, True)
+        _bind("+", lambda: self.zoom_view.animate_zoom_to(self.zoom_view._target_zoom * 1.35) if self.stack.currentIndex() == 1 else self.size_slider.setValue(min(360, self.size_slider.value() + 24)), True)
         for r in range(0, 6):
-            _sc(str(r), lambda rating=r: self.set_rating_selected(rating), True)
-        for shortcut_key, lbl_key in [("6", "red"), ("7", "yellow"), ("8", "green"), ("9", "blue")]:
-            _sc(shortcut_key, lambda k=lbl_key: self.set_label_selected(k), True)
+            _bind(str(r), lambda rating=r: self.set_rating_selected(rating), True)
+        for skey, lkey in [("6", "red"), ("7", "yellow"), ("8", "green"), ("9", "blue")]:
+            _bind(skey, lambda k=lkey: self.set_label_selected(k), True)
+
+    def _next_theme(self) -> None:
+        keys = list(THEMES.keys())
+        idx = keys.index(self.theme_key) if self.theme_key in keys else 0
+        nxt = keys[(idx + 1) % len(keys)]
+        self._apply_theme(nxt)
+        self.status_msg.setText(tr(f"Тема: {theme_title(nxt)}", f"Theme: {theme_title(nxt)}"))
+
+    def open_shortcuts_dialog(self) -> None:
+        def _apply(new_custom: Dict[str, str]) -> None:
+            self.custom_shortcuts = dict(new_custom)
+            self.settings.setValue("customShortcuts", json.dumps(self.custom_shortcuts))
+            self._rebuild_shortcuts()
+        dlg = ShortcutsDialog(self.custom_shortcuts, _apply, self)
+        dlg.exec()
 
     def eventFilter(self, obj, event):
         if obj is self.search_edit:
@@ -2730,14 +3209,30 @@ class PhotoSortWindow(QMainWindow):
             elif event.type() == QEvent.Type.FocusOut:
                 for sc in self._text_shortcuts:
                     sc.setEnabled(True)
+        elif obj in (self.preview_hud, self.btn_pv_fs_exit, self.btn_pv_close):
+            if event.type() == QEvent.Type.Enter:
+                self._hud_hovering = True
+                self._hud_hide_timer.stop()
+            elif event.type() == QEvent.Type.Leave:
+                self._hud_hovering = False
+                if self.is_fullscreen and self._fullscreen_hud_visible:
+                    self._hud_hide_timer.start()
         elif obj is self.zoom_view.viewport() and self.is_fullscreen and event.type() == QEvent.Type.MouseMove:
             y = event.position().y()
             vh = self.zoom_view.viewport().height()
-            if y <= 56 or y >= vh - 68:
+            if y <= 78 or y >= vh - 96:
                 if not self._fullscreen_hud_visible:
                     self._set_fullscreen_hud_visible(True)
-                self._hud_hide_timer.start()
+                if not self._hud_hovering:
+                    self._hud_hide_timer.start()
         return super().eventFilter(obj, event)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            now_full = bool(self.windowState() & Qt.WindowState.WindowFullScreen)
+            if self.is_fullscreen and not now_full:
+                self.exit_fullscreen()
 
     def _hud_sep(self) -> QFrame:
         f = QFrame()
@@ -2814,10 +3309,16 @@ class PhotoSortWindow(QMainWindow):
         a_loop.setChecked(self.slideshow_loop)
         m.addSeparator()
         m_tr = m.addMenu(tr("Перехід", "Transition"))
-        for key, uk_lbl, en_lbl in (("fade", "Плавне згасання", "Smooth Crossfade"), ("none", "Без ефекту", "None")):
+        for key, uk_lbl, en_lbl in (("fade", "Плавне згасання", "Smooth Crossfade"), ("slide", "Плавний зсув", "Smooth Slide"), ("none", "Без ефекту", "None")):
             at = m_tr.addAction(tr(uk_lbl, en_lbl), lambda k=key: self._set_slideshow_transition(k))
             at.setCheckable(True)
             at.setChecked(self.slideshow_transition == key)
+        m_td = m.addMenu(tr("Час переходу", "Transition Duration"))
+        for dur in (0.2, 0.4, 0.65, 1.0, 1.5, 2.0, 3.0):
+            lbl = f"{dur:g} {tr('с', 's')}"
+            ad = m_td.addAction(lbl, lambda d=dur: self._set_slideshow_transition_duration(d))
+            ad.setCheckable(True)
+            ad.setChecked(abs(self.slideshow_transition_duration - dur) < 0.05)
         return m
 
     def _build_toolbar_menus(self) -> None:
@@ -2892,6 +3393,7 @@ class PhotoSortWindow(QMainWindow):
         m_more.addSeparator()
         m_more.addAction(tr("Експорт фото… (Ctrl+Shift+E)", "Export Photos… (Ctrl+Shift+E)"), self.open_export_dialog)
         m_more.addAction(tr("Метадані IPTC…", "IPTC Metadata…"), self.open_metadata_dialog)
+        m_more.addAction(tr("Гарячі клавіші… (Ctrl+,)", "Keyboard Shortcuts… (Ctrl+,)"), self.open_shortcuts_dialog)
         m_more.addSeparator()
         m_more.addAction(tr("Вибрати всі (Ctrl+A)", "Select All (Ctrl+A)"), lambda: self.grid.selectAll())
         m_more.addAction(tr("Інвертувати вибір", "Invert Selection"), self.invert_selection)
@@ -2957,6 +3459,7 @@ class PhotoSortWindow(QMainWindow):
         self.btn_slideshow.setIcon(make_icon("pause" if self.slideshow_active else "play", ac if self.slideshow_active else fg, 16))
         self.btn_rotate.setIcon(make_icon("rotate_right", fg, 16))
         self.btn_more.setIcon(make_icon("more", fg, 16))
+        self.btn_shortcuts.setIcon(make_icon("keyboard", fg, 16))
         self.btn_theme.setIcon(make_icon("palette", fg, 16))
         self.btn_lang.setIcon(make_icon("globe", fg, 16))
         self.btn_share.setIcon(make_icon("share", fg, 16))
@@ -3092,6 +3595,7 @@ class PhotoSortWindow(QMainWindow):
         self.btn_slideshow.setToolTip(tr("Слайдшоу (S)", "Slideshow (S)"))
         self.btn_rotate.setToolTip(tr("Поворот і автоповорот", "Rotate & Auto-Orient"))
         self.btn_more.setToolTip(tr("Дії", "Actions"))
+        self.btn_shortcuts.setToolTip(tr("Гарячі клавіші (Ctrl+,)", "Keyboard Shortcuts (Ctrl+,)"))
         self.btn_theme.setToolTip(tr("Вибір теми оформлення", "Choose theme"))
         self.btn_lang.setToolTip(tr("Мова / Language", "Language"))
         self.btn_share.setToolTip(tr("Поділитися / Надіслати", "Share"))
@@ -3100,6 +3604,7 @@ class PhotoSortWindow(QMainWindow):
 
         self.btn_sb_open.setText(tr("Відкрити…", "Open…"))
         self.btn_sb_refresh.setToolTip(tr("Оновити диски", "Refresh drives"))
+        self.btn_pv_fs_exit.setText(tr("Вийти з повного екрана (Esc)", "Exit Fullscreen (Esc)"))
         self.btn_pv_fs.setToolTip(tr("Вийти з повного екрана (F)", "Exit fullscreen (F)") if self.is_fullscreen else tr("Повний екран (F / F11)", "Fullscreen (F / F11)"))
         self.btn_pv_close.setToolTip(tr("Закрити перегляд (Esc)", "Close preview (Esc)"))
         self.hud_tag_btn.setToolTip(tr("Позначити / зняти (T)", "Tag / Untag (T)"))
@@ -3357,6 +3862,8 @@ class PhotoSortWindow(QMainWindow):
         self.items.clear()
         self.item_by_path.clear()
         self.thumb_cache.clear()
+        self.preview_cache.clear()
+        self._preview_pending.clear()
 
         try:
             iterator = folder.rglob("*") if self.include_subfolders else folder.iterdir()
@@ -3381,7 +3888,7 @@ class PhotoSortWindow(QMainWindow):
                 self.items.append(mi)
                 self.item_by_path[str(entry)] = mi
         except Exception as e:
-            QMessageBox.warning(self, "Помилка", f"Не вдалося відкрити папку:\n{e}")
+            QMessageBox.warning(self, tr("Помилка", "Error"), tr(f"Не вдалося відкрити папку:\n{e}", f"Could not open folder:\n{e}"))
 
         self.refresh_grid()
 
@@ -3836,7 +4343,8 @@ class PhotoSortWindow(QMainWindow):
     def _set_fullscreen_hud_visible(self, visible: bool) -> None:
         self._fullscreen_hud_visible = visible
         self.preview_hud.setVisible(visible)
-        self.btn_pv_fs.setVisible(visible)
+        self.btn_pv_fs_exit.setVisible(visible and self.is_fullscreen)
+        self.btn_pv_fs.setVisible(visible and not self.is_fullscreen)
         self.btn_pv_close.setVisible(visible)
         self.pv_slideshow_badge.setVisible(visible and self.slideshow_active)
 
@@ -3846,7 +4354,7 @@ class PhotoSortWindow(QMainWindow):
             self._set_fullscreen_hud_visible(not self._fullscreen_hud_visible)
 
     def _auto_hide_fullscreen_hud(self) -> None:
-        if self.is_fullscreen and self._fullscreen_hud_visible:
+        if self.is_fullscreen and self._fullscreen_hud_visible and not self._hud_hovering:
             self._set_fullscreen_hud_visible(False)
 
     def enter_fullscreen(self) -> None:
@@ -3904,10 +4412,15 @@ class PhotoSortWindow(QMainWindow):
         self.hud_ss_int_btn.setMenu(self._build_slideshow_menu())
 
     def _set_slideshow_transition(self, key: str) -> None:
-        if key in ("fade", "none"):
+        if key in ("fade", "slide", "none"):
             self.slideshow_transition = key
             self.settings.setValue("slideshowTransition", key)
             self._update_slideshow_ui()
+
+    def _set_slideshow_transition_duration(self, sec: float) -> None:
+        self.slideshow_transition_duration = max(0.15, min(3.0, float(sec)))
+        self.settings.setValue("slideshowTransitionDuration", self.slideshow_transition_duration)
+        self._update_slideshow_ui()
 
     def start_slideshow(self, enter_fullscreen: bool = False) -> None:
         if not self.visible:
@@ -4013,6 +4526,51 @@ class PhotoSortWindow(QMainWindow):
         if self.slideshow_active:
             self.slideshow_timer.start(self.slideshow_interval_sec * 1000)
 
+    def _preview_cache_key(self, it: MediaItem) -> str:
+        return f"{it.path}|{it.ann.rotation % 360}"
+
+    def _put_preview_cache(self, key: str, pm: QPixmap) -> None:
+        self.preview_cache[key] = pm
+        self.preview_cache.move_to_end(key)
+        while len(self.preview_cache) > 6:
+            self.preview_cache.popitem(last=False)
+
+    def _effective_transition_ms(self) -> int:
+        sec = min(self.slideshow_transition_duration, max(0.15, self.slideshow_interval_sec * 0.8))
+        return int(round(sec * 1000))
+
+    def _prefetch_previews(self, center_row: int) -> None:
+        for offset in (1, -1, 2):
+            idx = center_row + offset
+            if 0 <= idx < len(self.visible):
+                it = self.visible[idx]
+                if it.is_video:
+                    continue
+                ckey = self._preview_cache_key(it)
+                if ckey not in self.preview_cache and ckey not in self._preview_pending:
+                    self._preview_pending.add(ckey)
+                    self.pool.start(PreviewWorker(it.path, -1, 2800, it.ann.rotation, self.preview_signals))
+
+    def _on_preview_loaded(self, path_str: str, req_id: int, qimg: QImage, meta: PhotoMeta) -> None:
+        mi = self.item_by_path.get(path_str)
+        rot = mi.ann.rotation % 360 if mi else 0
+        ckey = f"{path_str}|{rot}"
+        self._preview_pending.discard(ckey)
+        if mi is not None and meta and meta.dimensions:
+            mi.meta = meta
+        pm = QPixmap.fromImage(qimg)
+        self._put_preview_cache(ckey, pm)
+        if req_id != self._preview_req_id:
+            return
+        sel = self.selected_media()
+        if not sel or str(sel[0].path) != path_str:
+            return
+        tr_mode = self.slideshow_transition if self.slideshow_active else "none"
+        self.zoom_view.set_transition_duration(self._effective_transition_ms())
+        self.zoom_view.set_pixmap(pm, reset=True, transition=tr_mode)
+        self._update_hud_info(sel[0])
+        self._populate_inspector_meta(sel[0])
+
     def _load_preview_current(self) -> None:
         sel = self.selected_media()
         if not sel:
@@ -4023,15 +4581,27 @@ class PhotoSortWindow(QMainWindow):
                 os.startfile(str(it.path))
             self.set_tab(0)
             return
-        img, meta = load_pil_image_with_meta(it.path, max_side=2800, fast_raw=True)
-        if meta.dimensions:
-            it.meta = meta
-        if img is not None:
-            pm = pil_to_qpixmap(img, rotation=it.ann.rotation)
-            use_fade = self.slideshow_active and self.slideshow_transition == "fade"
-            self.zoom_view.set_pixmap(pm, reset=True, crossfade=use_fade)
+        self._preview_req_id += 1
+        req_id = self._preview_req_id
+        ckey = self._preview_cache_key(it)
+        tr_mode = self.slideshow_transition if self.slideshow_active else "none"
+        self.zoom_view.set_transition_duration(self._effective_transition_ms())
+        if ckey in self.preview_cache:
+            pm = self.preview_cache[ckey]
+            self.preview_cache.move_to_end(ckey)
+            self.zoom_view.set_pixmap(pm, reset=True, transition=tr_mode)
+        else:
+            if not self.slideshow_active:
+                thumb_pm = self.thumb_cache.get(str(it.path))
+                if thumb_pm is not None and not thumb_pm.isNull():
+                    self.zoom_view.set_pixmap(thumb_pm, reset=True, transition="none")
+            self._preview_pending.add(ckey)
+            self.pool.start(PreviewWorker(it.path, req_id, 2800, it.ann.rotation, self.preview_signals))
         self._update_hud_info(it)
         self._populate_inspector_meta(it)
+        row = self.grid.currentRow()
+        if row >= 0:
+            self._prefetch_previews(row)
 
     def _on_zoom_changed(self, z: float) -> None:
         self.hud_zoom_btn.setText(f"{int(round(z * 100))}%" if z > 1.03 else tr("Вмістити", "Fit"))
