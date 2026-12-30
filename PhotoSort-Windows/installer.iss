@@ -64,6 +64,8 @@ ukrainian.ForceUninstallConfirm=Примусово завершити проце
 ukrainian.ForceUninstallWorking=Видалення процесів, файлів, ярликів, реєстру та сертифіката PhotoSort...
 ukrainian.ForceUninstallDone=Готово! PhotoSort повністю видалено з комп'ютера.
 ukrainian.ForceUninstallDoneMsg=PhotoSort повністю видалено! Тепер можете закрити інсталятор або натиснути «Далі» для чистого встановлення.
+ukrainian.CleanReinstallCheck=Видалити стару версію перед встановленням (чиста переустановка)
+ukrainian.CleanReinstallWorking=Видалення попередньої версії PhotoSort перед встановленням...
 english.TaskInstallCert=Install PhotoSort local certificate into Trusted stores (recommended)
 english.SecurityGroup=Security:
 english.TaskContextMenu=Add "Open in PhotoSort" to folder context menu
@@ -76,6 +78,8 @@ english.ForceUninstallConfirm=Force-terminate PhotoSort processes and completely
 english.ForceUninstallWorking=Removing PhotoSort processes, files, shortcuts, registry entries, and certificate...
 english.ForceUninstallDone=Done! PhotoSort has been completely removed from this computer.
 english.ForceUninstallDoneMsg=PhotoSort has been completely removed! You may close the installer or click Next for a clean install.
+english.CleanReinstallCheck=Uninstall previous PhotoSort version before installing (clean reinstall)
+english.CleanReinstallWorking=Uninstalling previous PhotoSort version before installing...
 
 [Tasks]
 Name: "installcert"; Description: "{cm:TaskInstallCert}"; GroupDescription: "{cm:SecurityGroup}"
@@ -120,6 +124,24 @@ Filename: "{app}\PhotoSort.exe"; Description: "{cm:LaunchProgram,PhotoSort}"; Fl
 var
   ForceUninstallBtn: TNewButton;
   ForceUninstallStatusLbl: TNewStaticText;
+  CleanReinstallCheck: TNewCheckBox;
+
+function IsExistingInstalled: Boolean;
+var
+  UninstKey: String;
+  WowUninstKey: String;
+begin
+  UninstKey := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8D6B4F43-2C7A-4F8B-9D8A-4D7E2A915F01}_is1';
+  WowUninstKey := 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{8D6B4F43-2C7A-4F8B-9D8A-4D7E2A915F01}_is1';
+  Result :=
+    RegKeyExists(HKLM, UninstKey) or
+    RegKeyExists(HKLM, WowUninstKey) or
+    RegKeyExists(HKCU, UninstKey) or
+    DirExists(ExpandConstant('{commonpf64}\PhotoSort')) or
+    DirExists(ExpandConstant('{commonpf32}\PhotoSort')) or
+    DirExists(ExpandConstant('{localappdata}\Programs\PhotoSort')) or
+    DirExists(ExpandConstant('{localappdata}\PhotoSort'));
+end;
 
 function HasCmdSwitch(const SwitchName: String): Boolean;
 var
@@ -276,10 +298,21 @@ end;
 procedure InitializeWizard;
 var
   BtnTop: Integer;
+  ChkTop: Integer;
 begin
   BtnTop := WizardForm.WelcomePage.Height - ScaleY(76);
-  if WizardForm.WelcomeLabel2.Top + WizardForm.WelcomeLabel2.Height > BtnTop - ScaleY(10) then
-    WizardForm.WelcomeLabel2.Height := BtnTop - WizardForm.WelcomeLabel2.Top - ScaleY(10);
+  ChkTop := BtnTop - ScaleY(36);
+  if WizardForm.WelcomeLabel2.Top + WizardForm.WelcomeLabel2.Height > ChkTop - ScaleY(8) then
+    WizardForm.WelcomeLabel2.Height := ChkTop - WizardForm.WelcomeLabel2.Top - ScaleY(8);
+
+  CleanReinstallCheck := TNewCheckBox.Create(WizardForm);
+  CleanReinstallCheck.Parent := WizardForm.WelcomePage;
+  CleanReinstallCheck.Left := WizardForm.WelcomeLabel2.Left;
+  CleanReinstallCheck.Top := ChkTop;
+  CleanReinstallCheck.Width := WizardForm.WelcomeLabel2.Width;
+  CleanReinstallCheck.Height := ScaleY(30);
+  CleanReinstallCheck.Caption := ExpandConstant('{cm:CleanReinstallCheck}');
+  CleanReinstallCheck.Checked := IsExistingInstalled or HasCmdSwitch('/CLEANREINSTALL');
 
   ForceUninstallBtn := TNewButton.Create(WizardForm);
   ForceUninstallBtn.Parent := WizardForm.WelcomePage;
@@ -298,6 +331,19 @@ begin
   ForceUninstallStatusLbl.Height := ScaleY(34);
   ForceUninstallStatusLbl.WordWrap := True;
   ForceUninstallStatusLbl.Caption := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    if ((CleanReinstallCheck <> nil) and CleanReinstallCheck.Checked) or HasCmdSwitch('/CLEANREINSTALL') then
+    begin
+      WizardForm.StatusLabel.Caption := ExpandConstant('{cm:CleanReinstallWorking}');
+      RunForceUninstall(True);
+      SafeDelDir(ExpandConstant('{app}'));
+    end;
+  end;
 end;
 
 function InitializeUninstall: Boolean;

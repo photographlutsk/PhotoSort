@@ -26,6 +26,7 @@ import ctypes
 import shutil
 import string
 import platform
+import threading
 import subprocess
 from collections import OrderedDict
 from datetime import datetime
@@ -813,6 +814,54 @@ def write_xmp(media_path: Path, ann: PhotoAnnotations) -> None:
         pass
 
 
+class _XmpWriteQueue:
+    """Фонова черга запису XMP з об'єднанням швидких правок (не блокує UI ноутбука)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: "OrderedDict[str, Tuple[Path, PhotoAnnotations]]" = OrderedDict()
+        self._event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def enqueue(self, media_path: Path, ann: PhotoAnnotations) -> None:
+        snap = PhotoAnnotations(
+            rating=ann.rating,
+            label=ann.label,
+            tagged=ann.tagged,
+            rotation=ann.rotation,
+            caption=ann.caption,
+            keywords=list(ann.keywords),
+            creator=ann.creator,
+            copyright=ann.copyright,
+        )
+        key = str(media_path)
+        with self._lock:
+            self._pending[key] = (media_path, snap)
+            self._pending.move_to_end(key)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, name="xmp-writer", daemon=True)
+                self._thread.start()
+        self._event.set()
+
+    def _loop(self) -> None:
+        while True:
+            self._event.wait(timeout=5.0)
+            self._event.clear()
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        break
+                    _, (mp, snap) = self._pending.popitem(last=False)
+                write_xmp(mp, snap)
+
+
+_XMP_WRITER = _XmpWriteQueue()
+
+
+def write_xmp_async(media_path: Path, ann: PhotoAnnotations) -> None:
+    _XMP_WRITER.enqueue(media_path, ann)
+
+
 def extract_exif_from_pil(img: Image.Image) -> PhotoMeta:
     meta = PhotoMeta(width=img.width, height=img.height)
     try:
@@ -878,8 +927,8 @@ def extract_embedded_jpeg(path: Path, max_read_bytes: int = 32 * 1024 * 1024) ->
         return None
 
     valid_markers = {0xE0, 0xE1, 0xE2, 0xE3, 0xDB, 0xC0, 0xC1, 0xC2, 0xC4, 0xDD, 0xED, 0xEE}
-    best_pref: Optional[Tuple[int, Image.Image]] = None
-    best_any: Optional[Tuple[int, Image.Image]] = None
+    best_pref_slice: Optional[Tuple[int, int, int]] = None
+    best_any_slice: Optional[Tuple[int, int, int]] = None
     pos = 0
     n = len(data)
     while pos < n - 4:
@@ -902,32 +951,44 @@ def extract_embedded_jpeg(path: Path, max_read_bytes: int = 32 * 1024 * 1024) ->
             if size >= 256:
                 attempts += 1
                 try:
-                    img = Image.open(BytesIO(data[start:end_pos]))
-                    img.load()
-                    if img.format == "JPEG":
-                        area = img.width * img.height
-                        if area >= 400 * 300:
-                            if best_pref is None or area > best_pref[0]:
-                                best_pref = (area, img.copy())
-                        if best_any is None or area > best_any[0]:
-                            best_any = (area, img.copy())
-                        found_valid = True
-                        pos = end_pos
-                        break
+                    with Image.open(BytesIO(data[start:end_pos])) as hdr:
+                        if hdr.format == "JPEG":
+                            area = hdr.width * hdr.height
+                            if area >= 400 * 300:
+                                if best_pref_slice is None or area > best_pref_slice[0]:
+                                    best_pref_slice = (area, start, end_pos)
+                            if best_any_slice is None or area > best_any_slice[0]:
+                                best_any_slice = (area, start, end_pos)
+                            found_valid = True
+                            pos = end_pos
+                            break
                 except Exception:
                     pass
             end_search = end + 2
         if not found_valid:
             pos = start + 3
 
-    chosen = best_pref[1] if best_pref is not None else (best_any[1] if best_any is not None else None)
-    if chosen is None:
+    chosen_slice = best_pref_slice if best_pref_slice is not None else best_any_slice
+    if chosen_slice is None:
         return None
+    _, s_idx, e_idx = chosen_slice
     try:
-        chosen = ImageOps.exif_transpose(chosen)
-        return chosen.convert("RGB")
+        with Image.open(BytesIO(data[s_idx:e_idx])) as chosen:
+            chosen.load()
+            orient = (chosen.getexif() or {}).get(274)
+            if orient in (2, 3, 4, 5, 6, 7, 8):
+                chosen = ImageOps.exif_transpose(chosen)
+            return chosen.convert("RGB") if chosen.mode != "RGB" else chosen.copy()
     except Exception:
-        return chosen.convert("RGB") if chosen.mode != "RGB" else chosen
+        return None
+
+
+def _pick_resample(max_side: Optional[int], fast_raw: bool) -> Image.Resampling:
+    if not fast_raw:
+        return Image.Resampling.LANCZOS
+    if max_side and max_side <= 600:
+        return Image.Resampling.BILINEAR
+    return Image.Resampling.BICUBIC
 
 
 def load_pil_image_with_meta(
@@ -937,6 +998,7 @@ def load_pil_image_with_meta(
     meta = PhotoMeta()
     if ext in VIDEO_EXTS:
         return None, meta
+    resample = _pick_resample(max_side, fast_raw)
     try:
         if ext in RAW_EXTS:
             if rawpy is not None:
@@ -946,18 +1008,21 @@ def load_pil_image_with_meta(
                             try:
                                 thumb = raw.extract_thumb()
                                 if thumb.format == rawpy.ThumbFormat.JPEG:
-                                    img = Image.open(BytesIO(thumb.data))
-                                    meta = extract_exif_from_pil(img)
-                                    img = ImageOps.exif_transpose(img)
-                                    img.load()
-                                    if max_side:
-                                        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-                                    return img, meta
+                                    with Image.open(BytesIO(thumb.data)) as img:
+                                        meta = extract_exif_from_pil(img)
+                                        if max_side:
+                                            img.draft("RGB", (max_side, max_side))
+                                        img.load()
+                                        if meta.exif_orientation in (2, 3, 4, 5, 6, 7, 8):
+                                            img = ImageOps.exif_transpose(img)
+                                        if max_side:
+                                            img.thumbnail((max_side, max_side), resample)
+                                        return (img.convert("RGB") if img.mode not in ("RGB", "RGBA") else img.copy()), meta
                                 elif thumb.format == rawpy.ThumbFormat.BITMAP:
                                     img = Image.fromarray(thumb.data)
                                     meta = PhotoMeta(width=img.width, height=img.height)
                                     if max_side:
-                                        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                                        img.thumbnail((max_side, max_side), resample)
                                     return img, meta
                             except Exception:
                                 pass
@@ -965,7 +1030,7 @@ def load_pil_image_with_meta(
                         img = Image.fromarray(rgb)
                         meta = PhotoMeta(width=img.width, height=img.height)
                         if max_side:
-                            img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                            img.thumbnail((max_side, max_side), resample)
                         return img, meta
                 except Exception:
                     pass
@@ -973,16 +1038,22 @@ def load_pil_image_with_meta(
             if img is not None:
                 meta = PhotoMeta(width=img.width, height=img.height)
                 if max_side:
-                    img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                    img.thumbnail((max_side, max_side), resample)
                 return img, meta
             return None, meta
 
         with Image.open(path) as raw_img:
             meta = extract_exif_from_pil(raw_img)
-            img = ImageOps.exif_transpose(raw_img)
+            if max_side and raw_img.format == "JPEG":
+                raw_img.draft("RGB", (max_side, max_side))
+            raw_img.load()
+            img = ImageOps.exif_transpose(raw_img) if meta.exif_orientation in (2, 3, 4, 5, 6, 7, 8) else raw_img
             if max_side:
-                img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-            return img.convert("RGB"), meta
+                img.thumbnail((max_side, max_side), resample)
+            has_alpha = "A" in img.getbands()
+            if has_alpha:
+                return (img.convert("RGBA") if img.mode != "RGBA" else img.copy()), meta
+            return (img.convert("RGB") if img.mode != "RGB" else img.copy()), meta
     except Exception:
         return None, meta
 
@@ -990,10 +1061,16 @@ def load_pil_image_with_meta(
 def pil_to_qimage(img: Image.Image, rotation: int = 0) -> QImage:
     if rotation % 360 != 0:
         img = img.rotate(-(rotation % 360), expand=True)
-    if img.mode != "RGBA":
-        img = img.convert("RGBA")
-    data = img.tobytes("raw", "RGBA")
-    qimg = QImage(data, img.width, img.height, img.width * 4, QImage.Format.Format_RGBA8888)
+    if "A" in img.getbands():
+        if img.mode != "RGBA":
+            img = img.convert("RGBA")
+        data = img.tobytes("raw", "RGBA")
+        qimg = QImage(data, img.width, img.height, img.width * 4, QImage.Format.Format_RGBA8888)
+    else:
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        data = img.tobytes("raw", "RGB")
+        qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888)
     return qimg.copy()
 
 
@@ -1052,22 +1129,32 @@ def detect_drive_style(root_path: str) -> Tuple[str, str, str]:
 # ---------------------------------------------------------------------------
 
 class ThumbSignals(QObject):
-    loaded = Signal(str, QImage, object)
+    loaded = Signal(str, int, QImage, object)
 
 
 class ThumbWorker(QRunnable):
-    def __init__(self, path: Path, size: int, rotation: int, signals: ThumbSignals):
+    def __init__(self, path: Path, size: int, rotation: int, gen: int, is_stale_fn, signals: ThumbSignals):
         super().__init__()
         self.path = path
         self.size = size
         self.rotation = rotation
+        self.gen = gen
+        self.is_stale_fn = is_stale_fn
         self.signals = signals
 
     def run(self) -> None:
+        if self.is_stale_fn():
+            self.signals.loaded.emit(str(self.path), self.gen, QImage(), None)
+            return
         img, meta = load_pil_image_with_meta(self.path, max_side=self.size, fast_raw=True)
+        if self.is_stale_fn():
+            self.signals.loaded.emit(str(self.path), self.gen, QImage(), None)
+            return
         if img is not None:
             qimg = pil_to_qimage(img, rotation=self.rotation)
-            self.signals.loaded.emit(str(self.path), qimg, meta)
+            self.signals.loaded.emit(str(self.path), self.gen, qimg, meta)
+        else:
+            self.signals.loaded.emit(str(self.path), self.gen, QImage(), None)
 
 
 class TransferSignals(QObject):
@@ -1167,19 +1254,28 @@ class PreviewSignals(QObject):
 
 
 class PreviewWorker(QRunnable):
-    def __init__(self, path: Path, req_id: int, max_side: int, rotation: int, signals: PreviewSignals):
+    def __init__(self, path: Path, req_id: int, max_side: int, rotation: int, is_stale_fn, signals: PreviewSignals):
         super().__init__()
         self.path = path
         self.req_id = req_id
         self.max_side = max_side
         self.rotation = rotation
+        self.is_stale_fn = is_stale_fn
         self.signals = signals
 
     def run(self) -> None:
+        if self.is_stale_fn():
+            self.signals.loaded.emit(str(self.path), self.req_id, QImage(), None)
+            return
         img, meta = load_pil_image_with_meta(self.path, max_side=self.max_side, fast_raw=True)
+        if self.is_stale_fn():
+            self.signals.loaded.emit(str(self.path), self.req_id, QImage(), None)
+            return
         if img is not None:
             qimg = pil_to_qimage(img, rotation=self.rotation)
             self.signals.loaded.emit(str(self.path), self.req_id, qimg, meta)
+        else:
+            self.signals.loaded.emit(str(self.path), self.req_id, QImage(), None)
 
 
 # ---------------------------------------------------------------------------
@@ -1501,14 +1597,20 @@ class PhotoCardDelegate(QStyledItemDelegate):
             sel_tint.setAlpha(46)
             painter.fillPath(card_path, sel_tint)
 
-        # Мініатюра
+        # Мініатюра (малювання без алокації нової QPixmap на кожному кадрі)
         thumb_rect = QRect(rect.left() + 6, rect.top() + 6, rect.width() - 12, rect.height() - 48)
         pm: Optional[QPixmap] = index.data(ROLE_PIXMAP)
         if pm and not pm.isNull():
-            scaled = pm.scaled(thumb_rect.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            tx = thumb_rect.left() + (thumb_rect.width() - scaled.width()) // 2
-            ty = thumb_rect.top() + (thumb_rect.height() - scaled.height()) // 2
-            painter.drawPixmap(tx, ty, scaled)
+            pw, ph = pm.width(), pm.height()
+            tw, th = thumb_rect.width(), thumb_rect.height()
+            if pw > 0 and ph > 0 and tw > 0 and th > 0:
+                scale = min(tw / pw, th / ph)
+                dw = max(1, int(round(pw * scale)))
+                dh = max(1, int(round(ph * scale)))
+                tx = thumb_rect.left() + (tw - dw) // 2
+                ty = thumb_rect.top() + (th - dh) // 2
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                painter.drawPixmap(QRect(tx, ty, dw, dh), pm)
         elif it.is_video:
             painter.setPen(QColor(muted_hex))
             painter.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
@@ -2307,7 +2409,21 @@ class PhotoSortWindow(QMainWindow):
         self.visible: List[MediaItem] = []
         self.item_by_path: Dict[str, MediaItem] = {}
         self.row_by_path: Dict[str, int] = {}
-        self.thumb_cache: Dict[str, QPixmap] = {}
+        self.thumb_cache: OrderedDict[str, QPixmap] = OrderedDict()
+        self._thumb_pending: set = set()
+        self._folder_gen = 0
+        self._last_color_dot_state = None
+        self._pending_prefetch_row: Optional[int] = None
+
+        self._thumb_scroll_timer = QTimer(self)
+        self._thumb_scroll_timer.setSingleShot(True)
+        self._thumb_scroll_timer.setInterval(40)
+        self._thumb_scroll_timer.timeout.connect(self._queue_visible_thumbs)
+
+        self._prefetch_timer = QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.setInterval(90)
+        self._prefetch_timer.timeout.connect(self._run_pending_prefetch)
 
         self.include_subfolders = False
         self.sort_key = "name"
@@ -2359,7 +2475,12 @@ class PhotoSortWindow(QMainWindow):
         self._preview_req_id = 0
         self._preview_pending: set = set()
 
-        self.pool = QThreadPool.globalInstance()
+        self.preview_pool = QThreadPool(self)
+        self.preview_pool.setMaxThreadCount(2)
+        self.thumb_pool = QThreadPool(self)
+        self.thumb_pool.setMaxThreadCount(max(1, min(2, (os.cpu_count() or 2) // 2)))
+        self.io_pool = QThreadPool(self)
+        self.io_pool.setMaxThreadCount(2)
         self.thumb_signals = ThumbSignals()
         self.thumb_signals.loaded.connect(self._on_thumb_loaded)
         self.preview_signals = PreviewSignals()
@@ -2649,6 +2770,7 @@ class PhotoSortWindow(QMainWindow):
         self.grid.emptySpaceClicked.connect(self._on_selection_changed)
         self.grid.tagToggleClicked.connect(self._toggle_tag_by_path)
         self.grid.customContextMenuRequested.connect(self._show_grid_context_menu)
+        self.grid.verticalScrollBar().valueChanged.connect(lambda _: self._thumb_scroll_timer.start())
         self.stack.addWidget(self.grid)
 
         # Сторінка 1: Повноекранний перегляд із плаваючою панеллю HUD (як на скріншоті 2)
@@ -3552,6 +3674,7 @@ class PhotoSortWindow(QMainWindow):
             QSlider::handle:horizontal {{ width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; background: #ffffff; border: 1px solid {border}; }}
             QLineEdit, QComboBox, QSpinBox, QTextEdit {{ background: {card}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 4px 8px; }}
         """)
+        self._last_color_dot_state = None
         self._refresh_all_icons()
         self._populate_sidebar()
         self._update_color_dots()
@@ -3570,6 +3693,8 @@ class PhotoSortWindow(QMainWindow):
         vis = not self.info_scroll.isVisible()
         self.info_scroll.setVisible(vis)
         self.btn_info.setChecked(vis)
+        if vis:
+            self._on_selection_changed()
 
     def _set_language(self, lang: str) -> None:
         if lang not in ("uk", "en"):
@@ -3688,7 +3813,13 @@ class PhotoSortWindow(QMainWindow):
         for i, b in enumerate((self.btn_mode_grid, self.btn_mode_preview, self.btn_mode_convert)):
             b.setChecked(i == idx)
         if idx == 1:
+            self._thumb_scroll_timer.stop()
+            self.thumb_pool.clear()
+            self._thumb_pending.clear()
             self._load_preview_current()
+        elif idx == 0:
+            self._thumb_scroll_timer.start()
+            self._on_selection_changed()
 
     def _toggle_subfolders(self) -> None:
         self.include_subfolders = self.btn_subfolders.isChecked()
@@ -3861,7 +3992,11 @@ class PhotoSortWindow(QMainWindow):
 
         self.items.clear()
         self.item_by_path.clear()
+        self._folder_gen += 1
+        self.thumb_pool.clear()
+        self.preview_pool.clear()
         self.thumb_cache.clear()
+        self._thumb_pending.clear()
         self.preview_cache.clear()
         self._preview_pending.clear()
 
@@ -3940,6 +4075,9 @@ class PhotoSortWindow(QMainWindow):
         prev_sel = {x.path for x in self.selected_media()}
         self.visible = res
         self.row_by_path.clear()
+        self._folder_gen += 1
+        self.thumb_pool.clear()
+        self._thumb_pending.clear()
         self.grid.blockSignals(True)
         self.grid.clear()
         for idx, it in enumerate(self.visible):
@@ -3950,9 +4088,7 @@ class PhotoSortWindow(QMainWindow):
             self.row_by_path[key] = idx
             if key in self.thumb_cache:
                 li.setData(ROLE_PIXMAP, self.thumb_cache[key])
-            elif not it.is_video:
-                worker = ThumbWorker(it.path, max(self.thumb_size * 2, 320), it.ann.rotation, self.thumb_signals)
-                self.pool.start(worker)
+                self.thumb_cache.move_to_end(key)
             self.grid.addItem(li)
             if it.path in prev_sel:
                 li.setSelected(True)
@@ -3961,29 +4097,67 @@ class PhotoSortWindow(QMainWindow):
         self._update_status_bar()
         self._update_rating_filter_ui()
         self._on_selection_changed()
+        if self.stack.currentIndex() != 1:
+            self._thumb_scroll_timer.start()
 
-    def _on_thumb_loaded(self, path_str: str, qimg: QImage, meta: PhotoMeta) -> None:
+    def _queue_visible_thumbs(self) -> None:
+        if self.stack.currentIndex() == 1 or not self.visible:
+            return
+        vp = self.grid.viewport()
+        vw, vh = vp.width(), vp.height()
+        if vw < 10 or vh < 10:
+            first_row, last_row = 0, min(len(self.visible) - 1, 40)
+        else:
+            top_idx = self.grid.indexAt(QPoint(16, 16))
+            bot_idx = self.grid.indexAt(QPoint(max(16, vw - 24), max(16, vh - 16)))
+            first_row = top_idx.row() if top_idx.isValid() else 0
+            last_row = bot_idx.row() if bot_idx.isValid() else min(len(self.visible) - 1, first_row + 48)
+        start = max(0, first_row - 24)
+        end = min(len(self.visible) - 1, last_row + 24)
+        gen = self._folder_gen
+        target_sz = min(480, max(self.thumb_size * 2, 280))
+        for row in range(start, end + 1):
+            it = self.visible[row]
+            if it.is_video:
+                continue
+            key = str(it.path)
+            if key in self.thumb_cache or key in self._thumb_pending:
+                continue
+            self._thumb_pending.add(key)
+            is_stale = lambda g=gen: (g != self._folder_gen) or (self.stack.currentIndex() == 1)
+            worker = ThumbWorker(it.path, target_sz, it.ann.rotation, gen, is_stale, self.thumb_signals)
+            self.thumb_pool.start(worker)
+
+    def _on_thumb_loaded(self, path_str: str, gen: int, qimg: QImage, meta: PhotoMeta) -> None:
+        self._thumb_pending.discard(path_str)
+        if gen != self._folder_gen or qimg.isNull():
+            return
         mi = self.item_by_path.get(path_str)
         if mi is not None and meta:
             mi.meta = meta
         pm = QPixmap.fromImage(qimg)
         self.thumb_cache[path_str] = pm
+        self.thumb_cache.move_to_end(path_str)
+        while len(self.thumb_cache) > 450:
+            self.thumb_cache.popitem(last=False)
         row = self.row_by_path.get(path_str)
         if row is not None:
             li = self.grid.item(row)
             if li is not None:
                 li.setData(ROLE_PIXMAP, pm)
-                self.grid.update(self.grid.model().index(row, 0))
-        # Оновити EXIF в інспекторі, якщо це поточне вибране фото
-        sel = self.selected_media()
-        if len(sel) == 1 and str(sel[0].path) == path_str:
-            self._populate_inspector_meta(sel[0])
+                if self.stack.currentIndex() != 1:
+                    self.grid.update(self.grid.model().index(row, 0))
+        if self.info_scroll.isVisible():
+            sel = self.selected_media()
+            if len(sel) == 1 and str(sel[0].path) == path_str:
+                self._populate_inspector_meta(sel[0])
 
     def _on_thumb_size_changed(self, val: int) -> None:
         self.thumb_size = val
         self.settings.setValue("thumbSize", val)
         self.grid.doItemsLayout()
         self.grid.viewport().update()
+        self._thumb_scroll_timer.start()
 
     def _on_search(self, text: str) -> None:
         self.search_text = text
@@ -4009,6 +4183,11 @@ class PhotoSortWindow(QMainWindow):
     def _update_color_dots(self) -> None:
         sel = self.selected_media()
         cur_label = sel[0].ann.label if len(sel) == 1 else "none"
+        self.lbl_color_name.setText(label_title(cur_label) if cur_label != "none" else "")
+        state = (cur_label, self.theme_key)
+        if state == self._last_color_dot_state:
+            return
+        self._last_color_dot_state = state
         border_on = "#111111" if THEMES[self.theme_key][7] else "#ffffff"
         for key, btn in list(self.info_label_btns.items()):
             hx = btn.property("hex")
@@ -4018,7 +4197,6 @@ class PhotoSortWindow(QMainWindow):
             hx = btn.property("hex")
             ring = "2px solid #ffffff" if cur_label == key else "1px solid rgba(255,255,255,64)"
             btn.setStyleSheet(f"background: {hx}; border-radius: 8px; border: {ring};")
-        self.lbl_color_name.setText(label_title(cur_label) if cur_label != "none" else "")
 
     def _update_rating_filter_ui(self) -> None:
         self.btn_rf_all.setVisible(self._rating_only_active())
@@ -4114,6 +4292,8 @@ class PhotoSortWindow(QMainWindow):
         sel = self.selected_media()
         self._update_status_bar()
         self._update_color_dots()
+        if not self.info_scroll.isVisible():
+            return
         if not sel:
             self.info_title.setText(tr("Немає вибраного файлу", "No file selected"))
             self.chk_tag.setChecked(False)
@@ -4138,8 +4318,6 @@ class PhotoSortWindow(QMainWindow):
             return
 
         it = sel[0]
-        if not it.is_video and not it.meta.dimensions:
-            it.meta = read_exif_meta_fast(it.path)
         self.info_title.setText(it.name)
         self.chk_tag.setChecked(it.ann.tagged)
         for i, b in enumerate(self.star_btns, start=1):
@@ -4160,15 +4338,26 @@ class PhotoSortWindow(QMainWindow):
         self.hud_exif.setVisible(bool(exif_parts))
         self._update_color_dots()
 
+    def _notify_annotation_changed(self, sel: List[MediaItem]) -> None:
+        self._update_status_bar()
+        if self.stack.currentIndex() == 1:
+            if len(sel) == 1:
+                self._update_hud_info(sel[0])
+        else:
+            self.grid.viewport().update()
+        if self.info_scroll.isVisible():
+            self._on_selection_changed()
+
     def _toggle_tag_by_path(self, path_str: str) -> None:
         mi = self.item_by_path.get(path_str)
         if not mi:
             return
         mi.ann.tagged = not mi.ann.tagged
-        write_xmp(mi.path, mi.ann)
+        write_xmp_async(mi.path, mi.ann)
         self._update_status_bar()
-        self.grid.viewport().update()
-        if mi in self.selected_media():
+        if self.stack.currentIndex() != 1:
+            self.grid.viewport().update()
+        if self.info_scroll.isVisible() and mi in self.selected_media():
             self._on_selection_changed()
 
     def toggle_tag_selected(self) -> None:
@@ -4178,9 +4367,8 @@ class PhotoSortWindow(QMainWindow):
         all_tagged = all(x.ann.tagged for x in sel)
         for it in sel:
             it.ann.tagged = not all_tagged
-            write_xmp(it.path, it.ann)
-        self.grid.viewport().update()
-        self._on_selection_changed()
+            write_xmp_async(it.path, it.ann)
+        self._notify_annotation_changed(sel)
 
     def select_tagged(self) -> None:
         self.grid.clearSelection()
@@ -4205,9 +4393,8 @@ class PhotoSortWindow(QMainWindow):
         for it in self.items:
             if it.ann.tagged:
                 it.ann.tagged = False
-                write_xmp(it.path, it.ann)
-        self.grid.viewport().update()
-        self._on_selection_changed()
+                write_xmp_async(it.path, it.ann)
+        self._notify_annotation_changed(self.selected_media())
 
     def toggle_star_filter(self) -> None:
         if self._rating_only_active():
@@ -4251,9 +4438,8 @@ class PhotoSortWindow(QMainWindow):
             return
         for it in sel:
             it.ann.rating = 0 if (len(sel) == 1 and it.ann.rating == rating) else rating
-            write_xmp(it.path, it.ann)
-        self.grid.viewport().update()
-        self._on_selection_changed()
+            write_xmp_async(it.path, it.ann)
+        self._notify_annotation_changed(sel)
         if self._rating_only_active():
             self.refresh_grid()
 
@@ -4268,9 +4454,8 @@ class PhotoSortWindow(QMainWindow):
                 it.ann.label = "none"
             else:
                 it.ann.label = label_key
-            write_xmp(it.path, it.ann)
-        self.grid.viewport().update()
-        self._on_selection_changed()
+            write_xmp_async(it.path, it.ann)
+        self._notify_annotation_changed(sel)
 
     def rotate_selected(self, delta: int) -> None:
         sel = [x for x in self.selected_media() if not x.is_video]
@@ -4278,7 +4463,7 @@ class PhotoSortWindow(QMainWindow):
             return
         for it in sel:
             it.ann.rotation = (it.ann.rotation + delta) % 360
-            write_xmp(it.path, it.ann)
+            write_xmp_async(it.path, it.ann)
             self.thumb_cache.pop(str(it.path), None)
         self.refresh_grid()
         if self.stack.currentIndex() == 1:
@@ -4288,7 +4473,7 @@ class PhotoSortWindow(QMainWindow):
         sel = [x for x in self.selected_media() if not x.is_video]
         for it in sel:
             it.ann.rotation = 0
-            write_xmp(it.path, it.ann)
+            write_xmp_async(it.path, it.ann)
             self.thumb_cache.pop(str(it.path), None)
         self.refresh_grid()
         if self.stack.currentIndex() == 1:
@@ -4312,7 +4497,7 @@ class PhotoSortWindow(QMainWindow):
                 it.meta = read_exif_meta_fast(it.path)
             if it.ann.rotation != 0:
                 it.ann.rotation = 0
-                write_xmp(it.path, it.ann)
+                write_xmp_async(it.path, it.ann)
                 self.thumb_cache.pop(str(it.path), None)
                 changed += 1
         self.status_msg.setText(tr(f"Автоповорот перевірив {len(targets)} фото (оновлено: {changed})", f"Auto-orient checked {len(targets)} photos (updated: {changed})"))
@@ -4486,9 +4671,11 @@ class PhotoSortWindow(QMainWindow):
         if nxt < 0:
             self.stop_slideshow(silent=True)
             return
+        self.grid.blockSignals(True)
         self.grid.clearSelection()
         self.grid.setCurrentRow(nxt)
         self.grid.item(nxt).setSelected(True)
+        self.grid.blockSignals(False)
         self._load_preview_current()
 
     def toggle_zoom_preview(self) -> None:
@@ -4519,12 +4706,24 @@ class PhotoSortWindow(QMainWindow):
         if row < 0:
             row = 0
         nxt = max(0, min(len(self.visible) - 1, row + delta))
+        if nxt == row:
+            return
+        self.grid.blockSignals(True)
         self.grid.clearSelection()
         self.grid.setCurrentRow(nxt)
         self.grid.item(nxt).setSelected(True)
+        self.grid.blockSignals(False)
         self._load_preview_current()
         if self.slideshow_active:
             self.slideshow_timer.start(self.slideshow_interval_sec * 1000)
+
+    def _preview_max_side(self) -> int:
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        if scr is None:
+            return 1920
+        geo = scr.geometry()
+        dpr = max(1.0, float(scr.devicePixelRatio()))
+        return min(2200, max(1600, int(round(max(geo.width(), geo.height()) * dpr))))
 
     def _preview_cache_key(self, it: MediaItem) -> str:
         return f"{it.path}|{it.ann.rotation % 360}"
@@ -4532,14 +4731,23 @@ class PhotoSortWindow(QMainWindow):
     def _put_preview_cache(self, key: str, pm: QPixmap) -> None:
         self.preview_cache[key] = pm
         self.preview_cache.move_to_end(key)
-        while len(self.preview_cache) > 6:
+        while len(self.preview_cache) > 10:
             self.preview_cache.popitem(last=False)
 
     def _effective_transition_ms(self) -> int:
         sec = min(self.slideshow_transition_duration, max(0.15, self.slideshow_interval_sec * 0.8))
         return int(round(sec * 1000))
 
+    def _run_pending_prefetch(self) -> None:
+        row = self._pending_prefetch_row
+        self._pending_prefetch_row = None
+        if row is None or self.stack.currentIndex() != 1:
+            return
+        self._prefetch_previews(row)
+
     def _prefetch_previews(self, center_row: int) -> None:
+        max_side = self._preview_max_side()
+        gen = self._folder_gen
         for offset in (1, -1, 2):
             idx = center_row + offset
             if 0 <= idx < len(self.visible):
@@ -4549,13 +4757,16 @@ class PhotoSortWindow(QMainWindow):
                 ckey = self._preview_cache_key(it)
                 if ckey not in self.preview_cache and ckey not in self._preview_pending:
                     self._preview_pending.add(ckey)
-                    self.pool.start(PreviewWorker(it.path, -1, 2800, it.ann.rotation, self.preview_signals))
+                    is_stale = lambda g=gen, r=idx: (g != self._folder_gen) or (self.stack.currentIndex() != 1) or (abs(self.grid.currentRow() - r) > 3)
+                    self.preview_pool.start(PreviewWorker(it.path, -1, max_side, it.ann.rotation, is_stale, self.preview_signals))
 
     def _on_preview_loaded(self, path_str: str, req_id: int, qimg: QImage, meta: PhotoMeta) -> None:
         mi = self.item_by_path.get(path_str)
         rot = mi.ann.rotation % 360 if mi else 0
         ckey = f"{path_str}|{rot}"
         self._preview_pending.discard(ckey)
+        if qimg.isNull():
+            return
         if mi is not None and meta and meta.dimensions:
             mi.meta = meta
         pm = QPixmap.fromImage(qimg)
@@ -4569,7 +4780,8 @@ class PhotoSortWindow(QMainWindow):
         self.zoom_view.set_transition_duration(self._effective_transition_ms())
         self.zoom_view.set_pixmap(pm, reset=True, transition=tr_mode)
         self._update_hud_info(sel[0])
-        self._populate_inspector_meta(sel[0])
+        if self.info_scroll.isVisible():
+            self._populate_inspector_meta(sel[0])
 
     def _load_preview_current(self) -> None:
         sel = self.selected_media()
@@ -4596,12 +4808,17 @@ class PhotoSortWindow(QMainWindow):
                 if thumb_pm is not None and not thumb_pm.isNull():
                     self.zoom_view.set_pixmap(thumb_pm, reset=True, transition="none")
             self._preview_pending.add(ckey)
-            self.pool.start(PreviewWorker(it.path, req_id, 2800, it.ann.rotation, self.preview_signals))
+            gen = self._folder_gen
+            is_stale = lambda g=gen, rid=req_id: (g != self._folder_gen) or (rid != self._preview_req_id)
+            self.preview_pool.start(PreviewWorker(it.path, req_id, self._preview_max_side(), it.ann.rotation, is_stale, self.preview_signals))
+        self._update_status_bar()
         self._update_hud_info(it)
-        self._populate_inspector_meta(it)
+        if self.info_scroll.isVisible():
+            self._populate_inspector_meta(it)
         row = self.grid.currentRow()
         if row >= 0:
-            self._prefetch_previews(row)
+            self._pending_prefetch_row = row
+            self._prefetch_timer.start()
 
     def _on_zoom_changed(self, z: float) -> None:
         self.hud_zoom_btn.setText(f"{int(round(z * 100))}%" if z > 1.03 else tr("Вмістити", "Fit"))
@@ -4755,7 +4972,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_bar.setVisible(True)
         self.progress_pct.setText("0%")
         self.progress_pct.setVisible(True)
-        self.pool.start(TransferWorker(plan, False, tr("Імпорт", "Import"), dst.name, self.transfer_signals))
+        self.io_pool.start(TransferWorker(plan, False, tr("Імпорт", "Import"), dst.name, self.transfer_signals))
 
     # -----------------------------------------------------------------------
     # Копіювання, переміщення, нова папка, експорт, Кошик
@@ -4863,7 +5080,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_pct.setText("0%")
         self.progress_pct.setVisible(True)
         verb = tr("Переміщення", "Moving") if move else tr("Копіювання", "Copying")
-        self.pool.start(TransferWorker(plan, move, verb, dest.name, self.transfer_signals))
+        self.io_pool.start(TransferWorker(plan, move, verb, dest.name, self.transfer_signals))
 
     def _run_embedded_export(self) -> None:
         mode = self.conv_src_combo.currentIndex()
@@ -4905,7 +5122,7 @@ class PhotoSortWindow(QMainWindow):
         self.progress_bar.setVisible(True)
         self.progress_pct.setText("0%")
         self.progress_pct.setVisible(True)
-        self.pool.start(ExportWorker(items, dest, fmt, max_px, quality, self.transfer_signals))
+        self.io_pool.start(ExportWorker(items, dest, fmt, max_px, quality, self.transfer_signals))
 
     def _on_op_progress(self, done: int, total: int, verb: str) -> None:
         self.progress_bar.setValue(done)
